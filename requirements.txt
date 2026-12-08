@@ -7,8 +7,8 @@ python-dotenv>=1.0.0
 trafilatura>=1.8.0
 readability-lxml>=0.8.1
 lxml>=5.0.0
-# Phase 1: speak last article (0.8.x — PyPI 0.1.x uses a different API)
-kittentts @ https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl
+# Phase 1: speak last article. Current KittenTTS releases ship as kittenml.
+kittenml==0.9.7
 soundfile>=0.12.0
 python-vlc>=3.0.0
 # Phase 2: overnight briefing

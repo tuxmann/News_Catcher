@@ -63,6 +63,15 @@ ARTICLE_STRIP_RULES_FILE = Path(
 if not ARTICLE_STRIP_RULES_FILE.is_absolute():
     ARTICLE_STRIP_RULES_FILE = PROJECT_ROOT / ARTICLE_STRIP_RULES_FILE
 
+# Sites flagged via "Something wrong?" → "Add to Find Workarounds List".
+WORKAROUNDS_FILE = Path(os.environ.get("WORKAROUNDS_FILE", "data/find_workarounds.json"))
+if not WORKAROUNDS_FILE.is_absolute():
+    WORKAROUNDS_FILE = PROJECT_ROOT / WORKAROUNDS_FILE
+# Articles + audio saved via "Add article to Fix a Word list".
+FIXAWORD_DIR = Path(os.environ.get("FIXAWORD_DIR", "FixAWord"))
+if not FIXAWORD_DIR.is_absolute():
+    FIXAWORD_DIR = PROJECT_ROOT / FIXAWORD_DIR
+
 FETCH_SOFT_MAX_BYTES = _int("FETCH_SOFT_MAX_BYTES", 5 * 1024 * 1024)
 FETCH_HARD_MAX_BYTES = _int("FETCH_HARD_MAX_BYTES", 20 * 1024 * 1024)
 FETCH_TIMEOUT_SECONDS = _int("FETCH_TIMEOUT_SECONDS", 20)
@@ -103,6 +112,18 @@ if _pw_channel_raw is None:
     PLAYWRIGHT_CHANNEL = "chrome" if shutil.which("google-chrome") else ""
 else:
     PLAYWRIGHT_CHANNEL = _pw_channel_raw.strip()
+# Headed Chrome (not headless) passes Akamai/DataDome far more often. Default: headed when
+# DISPLAY/WAYLAND_DISPLAY is set (typical always-on desktop), else headless.
+_pw_headless_raw = os.environ.get("PLAYWRIGHT_HEADLESS")
+if _pw_headless_raw is None:
+    PLAYWRIGHT_HEADLESS = not bool(
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    )
+else:
+    PLAYWRIGHT_HEADLESS = _bool("PLAYWRIGHT_HEADLESS", False)
+# Optional: attach to an already-running Chrome (remote debugging) before launching.
+# Prefer headed auto-launch for unattended use; CDP is only needed for rare sticky captchas.
+PLAYWRIGHT_CDP_URL = os.environ.get("PLAYWRIGHT_CDP_URL", "").strip()
 
 # On HTTP 403, try WordPress REST API before headless browser (no Cloudflare on many hosts).
 _wp_api_raw = os.environ.get("WORDPRESS_API_DOMAINS")
@@ -206,6 +227,20 @@ BRIEFING_WORDS_PER_MINUTE = _int("BRIEFING_WORDS_PER_MINUTE", 150)
 RESEARCH_MAX_ARTICLES = _int("RESEARCH_MAX_ARTICLES", 10)
 RESEARCH_TARGET_WORDS = _int("RESEARCH_TARGET_WORDS", 1000)
 RESEARCH_OLLAMA_TIMEOUT = _int("RESEARCH_OLLAMA_TIMEOUT", 300)
+
+# ClickBaitDeflate: summarize clickbait articles via local Ollama
+CLICKBAITDEFLATE_FILE = Path(
+    os.environ.get("CLICKBAITDEFLATE_FILE", "data/clickbaitdeflate_domains.json")
+)
+if not CLICKBAITDEFLATE_FILE.is_absolute():
+    CLICKBAITDEFLATE_FILE = PROJECT_ROOT / CLICKBAITDEFLATE_FILE
+CLICKBAITDEFLATE_PROMPT_FILE = Path(
+    os.environ.get("CLICKBAITDEFLATE_PROMPT_FILE", "clickbaitdeflate_prompt.txt")
+)
+if not CLICKBAITDEFLATE_PROMPT_FILE.is_absolute():
+    CLICKBAITDEFLATE_PROMPT_FILE = PROJECT_ROOT / CLICKBAITDEFLATE_PROMPT_FILE
+CLICKBAITDEFLATE_OLLAMA_TIMEOUT = _int("CLICKBAITDEFLATE_OLLAMA_TIMEOUT", 300)
+CLICKBAITDEFLATE_MAX_ARTICLE_CHARS = _int("CLICKBAITDEFLATE_MAX_ARTICLE_CHARS", 12000)
 
 # Blog watchlist: poll RSS/WordPress and notify on new posts
 WATCHLIST_ENABLED = _bool("WATCHLIST_ENABLED", True)

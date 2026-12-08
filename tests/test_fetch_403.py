@@ -116,6 +116,41 @@ class TestTry403Fallbacks(unittest.IsolatedAsyncioTestCase):
                                     self.assertEqual(
                                         ctx.exception.blocked_domain, "reuters.com"
                                     )
+                                    self.assertEqual(str(ctx.exception), "HTTP 401")
+
+    async def test_browser_failure_preserves_http_status(self) -> None:
+        with patch.object(config, "AUTO_403_FALLBACKS", True):
+            with patch.object(config, "CURL_CFFI_ON_403", False):
+                with patch.object(config, "BROWSER_ON_403", True):
+                    with patch.object(config, "WORDPRESS_API_TRY_ALL", False):
+                        with patch.object(config, "WORDPRESS_API_DOMAINS", frozenset()):
+                            with patch(
+                                "fetch_playwright.playwright_fetch_html",
+                                new_callable=AsyncMock,
+                                side_effect=TimeoutError("Page.wait_for_function: Timeout"),
+                            ):
+                                with patch(
+                                    "fetch_playwright.close_playwright",
+                                    new_callable=AsyncMock,
+                                ):
+                                    client = AsyncMock()
+                                    with self.assertRaises(FetchError) as ctx:
+                                        await try_antibot_fallbacks(
+                                            client,
+                                            "https://www.reuters.com/world/a",
+                                            1_000_000,
+                                            {"reuters.com"},
+                                            allow_http=False,
+                                            user_agent="test",
+                                            http_status=401,
+                                        )
+                                    self.assertEqual(str(ctx.exception), "HTTP 401")
+                                    self.assertTrue(
+                                        any(
+                                            "browser failed" in t
+                                            for t in ctx.exception.tried_strategies
+                                        )
+                                    )
 
     async def test_raises_when_all_fail(self) -> None:
         with patch.object(config, "AUTO_403_FALLBACKS", True):

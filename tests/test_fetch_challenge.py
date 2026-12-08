@@ -15,6 +15,22 @@ class TestLooksLikeChallengePage(unittest.TestCase):
         )
         self.assertTrue(looks_like_challenge_page(html))
 
+    def test_datadome_captcha_delivery(self) -> None:
+        html = (
+            "<html><head><title>reuters.com</title></head><body>"
+            '<script src="https://ct.captcha-delivery.com/c.js"></script>'
+            "</body></html>"
+        )
+        self.assertTrue(looks_like_challenge_page(html))
+
+    def test_telegraph_tollbit_block(self) -> None:
+        html = (
+            "<html><body><h1>Access Issue Help</h1>"
+            "<p>valid TollBit Token</p>"
+            '<a href="https://tollbit.dev">tollbit</a></body></html>'
+        )
+        self.assertTrue(looks_like_challenge_page(html))
+
     def test_real_article_not_challenge(self) -> None:
         html = (
             "<html><head><title>Markets rally on jobs data</title></head>"

@@ -177,6 +177,18 @@
       "to": "Poh-littasizez",
       "whole_word": true,
       "ignore_case": true
+    },
+    {
+      "from": "Mr.",
+      "to": "Mister",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "p.m.",
+      "to": "p-m",
+      "whole_word": true,
+      "ignore_case": true
     }
   ],
   "regex": [

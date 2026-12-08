@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -39,12 +40,26 @@ from article_filters import (
     remove_eliminate_phrase,
 )
 from article_format import format_paragraphs_for_telegram
+from fixaword_store import (
+    FixAWordEntry,
+    add_entry as add_fixaword_entry,
+    get_entry as get_fixaword_entry,
+    list_entries as list_fixaword_entries,
+    remove_entry as remove_fixaword_entry,
+)
+from workarounds_store import add_workaround, load_workarounds
 from article_cache import load_last_article, purge_expired as purge_article_cache, save_last_article
 from article_export import (
     domain_to_display_name,
     is_save_to_disk_phrase,
     save_article_text_file,
     telegram_audio_filename,
+)
+from clickbaitdeflate import deflate_article
+from clickbaitdeflate_store import (
+    add_clickbait_domain,
+    load_clickbait_domains,
+    remove_clickbait_domain,
 )
 from domains_store import (
     add_bad_domain,
@@ -119,6 +134,26 @@ from watchlist_store import (
 )
 
 
+def _antibot_domain_hint(domain: str) -> list[str]:
+    """Extra tips when a known hard anti-bot stack still blocks after bypasses."""
+    d = domain.lower()
+    if d in ("reuters.com",) or d.endswith(".reuters.com"):
+        return [
+            "",
+            "Reuters uses DataDome. The bot auto-launches headed Chrome when a display "
+            "is available (PLAYWRIGHT_HEADLESS=0). Ensure google-chrome is installed "
+            "and the bot runs under a desktop session (DISPLAY set).",
+        ]
+    if d in ("telegraph.co.uk",) or d.endswith(".telegraph.co.uk"):
+        return [
+            "",
+            "Telegraph uses Akamai/TollBit. Headed Chrome usually works automatically "
+            "(PLAYWRIGHT_HEADLESS=0 with DISPLAY). If it still fails, disable any VPN "
+            "on the bot machine.",
+        ]
+    return []
+
+
 def _fetch_error_reply(exc: FetchError) -> str:
     s = str(exc)
     if s == "HTTP 401":
@@ -147,11 +182,9 @@ def _fetch_error_reply(exc: FetchError) -> str:
                 "• USER_AGENT in .env must be a full Chrome string (see .env.example)",
                 "• pip install curl_cffi patchright && patchright install chromium",
                 "• Send the URL again (bypass runs automatically when 401 is enabled)",
-                "",
-                "Reuters often blocks datacenter IPs entirely; try again from home "
-                "or use /fix_403 reuters.com after a failure.",
             ]
         )
+        lines.extend(_antibot_domain_hint(domain))
         return "\n".join(lines)
     if exc.blocked_domain or s.startswith("HTTP 402") or s.startswith("HTTP 403"):
         domain = exc.blocked_domain or "this site"
@@ -177,6 +210,7 @@ def _fetch_error_reply(exc: FetchError) -> str:
                 "pip install curl_cffi patchright && patchright install chromium",
             ]
         )
+        lines.extend(_antibot_domain_hint(domain))
         return "\n".join(lines)
     return s
 
@@ -209,6 +243,8 @@ _BOT_COMMAND_NAMES = frozenset(
         "find_pronunciation",
         "delete_pronunciation",
         "fixaword",
+        "fixaword_list",
+        "list_workarounds",
         "speak",
         "research",
         "nevermind",
@@ -223,6 +259,9 @@ _BOT_COMMAND_NAMES = frozenset(
         "strip_rule",
         "list_strip_rules",
         "remove_strip_rule",
+        "clickbaitdeflate",
+        "list_clickbaitdeflate",
+        "remove_clickbaitdeflate",
     }
 )
 
@@ -257,6 +296,7 @@ UNLISTED_SLASH_COMMAND = UnlistedSlashCommandFilter()
 
 PENDING_OVERSIZE: dict[str, "PendingOversize"] = {}
 PENDING_DOMAIN_ADD: dict[str, "PendingDomainAdd"] = {}
+PENDING_CLICKBAIT_ADD: dict[str, "PendingClickbaitAdd"] = {}
 PENDING_DOMAIN_BAD: dict[str, "PendingDomainBad"] = {}
 PENDING_PRONUNCIATION: dict[str, "PendingPronunciation"] = {}
 PRONUNCIATION_BATCHES: dict[str, list[tuple[str, int, int]]] = {}
@@ -269,6 +309,8 @@ PENDING_ELIMINATE_PHRASE: dict[int, "PendingEliminatePhrase"] = {}
 PENDING_ELIMINATE_DELETE: dict[str, "PendingEliminateDelete"] = {}
 PENDING_COMMAND: dict[int, "PendingCommand"] = {}
 PENDING_RESEARCH_CHAT: dict[int, "PendingResearchChat"] = {}
+PENDING_SOMETHING_WRONG: dict[str, "PendingSomethingWrong"] = {}
+PENDING_FIXAWORD_ADD: dict[str, "PendingFixAWordAdd"] = {}
 
 _COMMAND_PENDING_TTL = 30 * 60
 _RESEARCH_CHAT_TTL = 24 * 3600
@@ -282,6 +324,8 @@ _CALLBACK_WORD_FIX_RETRY = "wf:retry"
 _CALLBACK_WORD_FIX_FEEDBACK = "wf:feedback"
 _CALLBACK_WORD_FIX_CUSTOM = "wf:custom"
 _CALLBACK_SPEAK_PHRASE = "s:phrase"
+# "Something wrong?" menu: sw (open), swb (bad domain), swf (workarounds), swx (back).
+# Fix-a-Word list: fwa (add), fwg (get), fwf (fix), fwr (regenerate), fwd (delete).
 
 WORD_FIX_HELP = (
     "How fix-a-word works:\n"
@@ -314,6 +358,16 @@ class PendingPronunciation:
 
 @dataclass
 class PendingDomainAdd:
+    user_id: int
+    url: str
+    domain: str
+    expires_monotonic: float
+
+
+@dataclass
+class PendingClickbaitAdd:
+    """Offer to add a domain to the ClickBaitDeflate list after /clickbaitdeflate."""
+
     user_id: int
     url: str
     domain: str
@@ -409,6 +463,29 @@ class PendingCommand:
 
 
 @dataclass
+class PendingSomethingWrong:
+    """URL a user flagged via "Something wrong?" (bad domain / find workarounds)."""
+
+    user_id: int
+    url: str
+    domain: str
+    back_markup: InlineKeyboardMarkup
+    expires_monotonic: float = 0.0
+
+
+@dataclass
+class PendingFixAWordAdd:
+    """Article + audio from a finished speak, waiting for "Add to Fix a Word list"."""
+
+    user_id: int
+    url: str
+    title: str | None
+    text: str
+    audio_paths: list[Path]
+    expires_monotonic: float = 0.0
+
+
+@dataclass
 class PendingResearchChat:
     """Follow-up Q&A after a deep-research article."""
 
@@ -428,7 +505,11 @@ def _allowed_user(user_id: int) -> bool:
     return user_id in config.ALLOWED_TELEGRAM_USER_IDS
 
 
-def _article_actions_keyboard(*, block_token: str | None = None) -> InlineKeyboardMarkup:
+def _article_actions_keyboard(
+    *,
+    block_token: str | None = None,
+    wrong_token: str | None = None,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton("Speak to me", callback_data=_CALLBACK_SPEAK),
@@ -444,7 +525,25 @@ def _article_actions_keyboard(*, block_token: str | None = None) -> InlineKeyboa
         rows.append(
             [InlineKeyboardButton("Block website", callback_data=f"b:{block_token}")]
         )
+    if wrong_token:
+        rows.append(
+            [InlineKeyboardButton("Something wrong?", callback_data=f"sw:{wrong_token}")]
+        )
     return InlineKeyboardMarkup(rows)
+
+
+def _something_wrong_menu_keyboard(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("Add to bad domains", callback_data=f"swb:{token}")],
+            [
+                InlineKeyboardButton(
+                    "Add to Find Workarounds List", callback_data=f"swf:{token}"
+                )
+            ],
+            [InlineKeyboardButton("Back", callback_data=f"swx:{token}")],
+        ]
+    )
 
 
 def _word_fix_followup_keyboard() -> InlineKeyboardMarkup:
@@ -490,10 +589,18 @@ async def _send_word_fix_followup(
     )
 
 
-def _after_audio_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Fix a word", callback_data=_CALLBACK_WORD_FIX)]]
-    )
+def _after_audio_keyboard(fixaword_token: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("Fix a word", callback_data=_CALLBACK_WORD_FIX)]]
+    if fixaword_token:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "Add article to Fix a Word list",
+                    callback_data=f"fwa:{fixaword_token}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(rows)
 
 
 def _speak_phrase_keyboard() -> InlineKeyboardMarkup:
@@ -716,6 +823,43 @@ def _pending_domain_put(user_id: int, url: str, domain: str) -> tuple[str, Inlin
     return token, kb
 
 
+def _pending_clickbait_add_put(
+    user_id: int, url: str, domain: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    token = secrets.token_hex(8)
+    PENDING_CLICKBAIT_ADD[token] = PendingClickbaitAdd(
+        user_id=user_id,
+        url=url,
+        domain=domain,
+        expires_monotonic=time.monotonic() + config.PENDING_OVERSIZE_TTL,
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Add to ClickBaitDeflate", callback_data=f"cbd:y:{token}"
+                ),
+                InlineKeyboardButton("No", callback_data=f"cbd:n:{token}"),
+            ]
+        ]
+    )
+    return token, kb
+
+
+def _pending_clickbait_add_get(token: str) -> PendingClickbaitAdd | None:
+    pending = PENDING_CLICKBAIT_ADD.get(token)
+    if pending is None:
+        return None
+    if time.monotonic() > pending.expires_monotonic:
+        PENDING_CLICKBAIT_ADD.pop(token, None)
+        return None
+    return pending
+
+
+def _pending_clickbait_add_remove(token: str) -> None:
+    PENDING_CLICKBAIT_ADD.pop(token, None)
+
+
 def _pending_put(user_id: int, url: str) -> tuple[str, InlineKeyboardMarkup]:
     token = secrets.token_hex(8)
     PENDING_OVERSIZE[token] = PendingOversize(
@@ -742,6 +886,9 @@ def _purge_expired_pending() -> None:
     dead_d = [k for k, v in PENDING_DOMAIN_ADD.items() if now > v.expires_monotonic]
     for k in dead_d:
         del PENDING_DOMAIN_ADD[k]
+    dead_cbd = [k for k, v in PENDING_CLICKBAIT_ADD.items() if now > v.expires_monotonic]
+    for k in dead_cbd:
+        del PENDING_CLICKBAIT_ADD[k]
     dead_b = [k for k, v in PENDING_DOMAIN_BAD.items() if now > v.expires_monotonic]
     for k in dead_b:
         del PENDING_DOMAIN_BAD[k]
@@ -777,6 +924,9 @@ def _purge_expired_pending() -> None:
     expired_rc = [uid for uid, v in PENDING_RESEARCH_CHAT.items() if now > v.expires_monotonic]
     for uid in expired_rc:
         del PENDING_RESEARCH_CHAT[uid]
+    for pending_map in (PENDING_SOMETHING_WRONG, PENDING_FIXAWORD_ADD):
+        for k in [k for k, v in pending_map.items() if now > v.expires_monotonic]:
+            del pending_map[k]
 
 
 def _pending_rule_action_put(user_id: int, from_text: str, to_text: str) -> str:
@@ -1209,6 +1359,53 @@ def _pending_domain_bad_remove(token: str) -> None:
     PENDING_DOMAIN_BAD.pop(token, None)
 
 
+def _flag_domain_for_url(url: str) -> str:
+    """Registrable domain for a URL, falling back to its hostname."""
+    return registrable_domain_from_url(url) or (urlparse(url).hostname or "").lower()
+
+
+def _pending_something_wrong_put(
+    user_id: int,
+    url: str,
+    *,
+    block_token: str | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Register a URL for the "Something wrong?" menu; return (token, article keyboard)."""
+    token = secrets.token_hex(8)
+    # The back button restores whichever keyboard the button was shown on.
+    kb = _article_actions_keyboard(block_token=block_token, wrong_token=token)
+    PENDING_SOMETHING_WRONG[token] = PendingSomethingWrong(
+        user_id=user_id,
+        url=url,
+        domain=_flag_domain_for_url(url),
+        back_markup=kb,
+        expires_monotonic=time.monotonic() + config.LAST_ARTICLE_TTL_SECONDS,
+    )
+    return token, kb
+
+
+def _something_wrong_only_keyboard(user_id: int, url: str) -> InlineKeyboardMarkup:
+    """Keyboard with just "Something wrong?", for error replies."""
+    token = secrets.token_hex(8)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Something wrong?", callback_data=f"sw:{token}")]]
+    )
+    PENDING_SOMETHING_WRONG[token] = PendingSomethingWrong(
+        user_id=user_id,
+        url=url,
+        domain=_flag_domain_for_url(url),
+        back_markup=kb,
+        expires_monotonic=time.monotonic() + config.LAST_ARTICLE_TTL_SECONDS,
+    )
+    return kb
+
+
+def _error_markup(update: Update, url: str) -> InlineKeyboardMarkup | None:
+    if not update.effective_user or not url:
+        return None
+    return _something_wrong_only_keyboard(update.effective_user.id, url)
+
+
 async def _offer_mark_domain_bad(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -1257,7 +1454,11 @@ async def _process_fetched_html(
         article = extract_article(html_bytes, final_url)
     except Exception as e:
         logger.exception("extract failed")
-        await context.bot.send_message(chat_id, f"Could not extract article text: {e}")
+        await context.bot.send_message(
+            chat_id,
+            f"Could not extract article text: {e}",
+            reply_markup=_error_markup(update, final_url),
+        )
         if domain_trial:
             await _offer_mark_domain_bad(
                 update,
@@ -1272,6 +1473,7 @@ async def _process_fetched_html(
         await context.bot.send_message(
             chat_id,
             "No article body found in the HTML (paywall, JS-only page, or unsupported layout).",
+            reply_markup=_error_markup(update, final_url),
         )
         if domain_trial:
             await _offer_mark_domain_bad(
@@ -1329,10 +1531,13 @@ async def _process_fetched_html(
                 domain_trial,
                 final_url,
             )
+        _, actions_kb = _pending_something_wrong_put(
+            update.effective_user.id, final_url, block_token=block_token
+        )
         await context.bot.send_message(
             chat_id,
             "What would you like to do next?",
-            reply_markup=_article_actions_keyboard(block_token=block_token),
+            reply_markup=actions_kb,
         )
 
 
@@ -1383,17 +1588,19 @@ async def _start_word_fix_prompt(
     user_id: int,
     chat_id: int,
     brief: bool = False,
+    article: tuple[str | None, str] | None = None,
 ) -> None:
-    cached = load_last_article(
-        config.ARTICLE_CACHE_DIR,
-        user_id,
-        ttl_seconds=config.LAST_ARTICLE_TTL_SECONDS,
-    )
-    _pending_word_fix_put(
-        user_id,
-        cached.title if cached else None,
-        cached.text if cached else None,
-    )
+    """Start fix-a-word. `article` is (title, text); default is the last cached article."""
+    if article is not None:
+        title, text = article
+    else:
+        cached = load_last_article(
+            config.ARTICLE_CACHE_DIR,
+            user_id,
+            ttl_seconds=config.LAST_ARTICLE_TTL_SECONDS,
+        )
+        title, text = (cached.title, cached.text) if cached else (None, None)
+    _pending_word_fix_put(user_id, title, text)
     if brief:
         await context.bot.send_message(
             chat_id,
@@ -1721,7 +1928,14 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Deep research: /research — I'll ask for a topic, article count, and length\n"
         "  or send a Google News Full Coverage link\n"
         "After a research article, ask follow-up questions in plain text.\n"
-        "After audio is ready, tap Fix a word or send /fixaword to tune pronunciation.\n\n"
+        "ClickBaitDeflate: /clickbaitdeflate <url> — meat-only brief via local AI\n"
+        "  Pasting a URL from a listed clickbait site does the same automatically.\n"
+        "  /list_clickbaitdeflate, /remove_clickbaitdeflate\n"
+        "After audio is ready, tap Fix a word or send /fixaword to tune pronunciation.\n"
+        "Tap Add article to Fix a Word list to save the article + audio for later; "
+        "get them back with /fixaword_list.\n"
+        "Tap Something wrong? under an article to add the site to the bad domains "
+        "or Find Workarounds list (/list_workarounds).\n\n"
         "Commands: /list_domains, /add_domain, /remove_domain, /list_bad_domains, "
         "/override_bad_domain, /fix_403\n"
         "TTS: /speak — test a phrase, then fix-a-word; /fixaword — fix pronunciation in last audio\n"
@@ -2050,6 +2264,340 @@ async def _reply_on_chat(
         await context.bot.send_message(chat.id, text, reply_markup=reply_markup)
 
 
+async def _deliver_clickbaitdeflate(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    url: str,
+    *,
+    offer_add_to_list: bool,
+) -> None:
+    """Fetch an article and send an Ollama ClickBaitDeflate brief."""
+    _purge_expired_pending()
+    client: httpx.AsyncClient = context.application.bot_data["http_client"]
+    domains = set(load_domains(config.DOMAINS_FILE))
+    bad_domains = load_bad_domains(config.DOMAINS_BAD_FILE)
+    clickbait_domains = load_clickbait_domains(config.CLICKBAITDEFLATE_FILE)
+    overrides: set[str] = context.user_data.get("bad_domain_overrides") or set()
+    chat = update.effective_chat
+    if not chat:
+        return
+
+    trial_domain = registrable_domain_from_url(url)
+    host = (urlparse(url).hostname or "").lower()
+    overridden = bool(
+        (host and host_allowed(host, overrides))
+        or (trial_domain and trial_domain in overrides)
+    )
+    if host and host_is_bad(host, bad_domains) and not overridden:
+        label = trial_domain or host
+        if update.effective_user:
+            context.user_data["last_bad_domain"] = {
+                "url": url,
+                "domain": label if is_valid_registrable_domain(label) else host,
+            }
+        await _reply_on_chat(
+            update,
+            context,
+            bad_domain_refusal_message(label, for_bot=True),
+        )
+        return
+
+    # Trial registrable domain for this fetch when not yet on the allowlist
+    # (command path, or listed clickbait domain missing from domains.json).
+    if (
+        trial_domain
+        and is_valid_registrable_domain(trial_domain)
+        and trial_domain not in domains
+        and (
+            offer_add_to_list
+            or host_allowed(host, clickbait_domains)
+            or overridden
+        )
+    ):
+        domains.add(trial_domain)
+
+    await context.bot.send_chat_action(chat_id=chat.id, action="typing")
+    try:
+        result = await fetch_url(
+            client,
+            url,
+            config.FETCH_SOFT_MAX_BYTES,
+            domains,
+            allow_http=config.ALLOW_HTTP,
+            max_redirects=config.MAX_REDIRECTS,
+            user_agent=config.USER_AGENT,
+        )
+    except FetchError as e:
+        if e.blocked_domain and update.effective_user:
+            context.user_data["last_403"] = {
+                "url": getattr(e, "blocked_url", None) or url,
+                "domain": e.blocked_domain,
+            }
+        if str(e) == "Domain is not on the approved list.":
+            reject = getattr(e, "rejected_url", None) or url
+            domain = registrable_domain_from_url(reject)
+            if domain and is_valid_registrable_domain(domain):
+                await _reply_on_chat(
+                    update,
+                    context,
+                    f"The domain {domain} is not on your approved list.\n"
+                    "Add it with /add_domain, or use /clickbaitdeflate again after "
+                    "approving the site.",
+                )
+                return
+        err_text = _fetch_error_reply(e)
+        await _reply_on_chat(
+            update, context, err_text, reply_markup=_error_markup(update, url)
+        )
+        return
+    except (httpx.HTTPError, OSError) as e:
+        logger.exception("ClickBaitDeflate fetch failed")
+        await _reply_on_chat(
+            update,
+            context,
+            f"Network error: {e}",
+            reply_markup=_error_markup(update, url),
+        )
+        return
+
+    if isinstance(result, (FetchOversizeKnown, FetchOversizeUnknown)):
+        await _reply_on_chat(
+            update,
+            context,
+            "This article is too large for ClickBaitDeflate. "
+            "Try the normal article fetch instead (paste the URL without the command).",
+        )
+        return
+
+    if not isinstance(result, FetchOk):
+        await _reply_on_chat(update, context, "Unexpected fetch result.")
+        return
+
+    final_url = result.final_url
+    try:
+        article = extract_article(result.content, final_url)
+    except Exception as e:
+        logger.exception("ClickBaitDeflate extract failed")
+        await _reply_on_chat(
+            update,
+            context,
+            f"Could not extract article text: {e}",
+            reply_markup=_error_markup(update, final_url),
+        )
+        return
+
+    if not article.text.strip():
+        await _reply_on_chat(
+            update,
+            context,
+            "No article body found in the HTML (paywall, JS-only page, or unsupported layout).",
+            reply_markup=_error_markup(update, final_url),
+        )
+        return
+
+    status_message: Message | None = None
+    try:
+        status_message = await context.bot.send_message(
+            chat.id, "Deflating clickbait…"
+        )
+    except TelegramError:
+        status_message = None
+
+    try:
+        brief, warning = await asyncio.to_thread(
+            deflate_article,
+            title=article.title,
+            text=article.text,
+            url=final_url,
+        )
+    except Exception as exc:
+        logger.exception("ClickBaitDeflate Ollama failed")
+        if status_message is not None:
+            try:
+                await status_message.delete()
+            except TelegramError:
+                pass
+        await _reply_on_chat(update, context, f"ClickBaitDeflate failed: {exc}")
+        return
+
+    if status_message is not None:
+        try:
+            await status_message.delete()
+        except TelegramError:
+            pass
+
+    header_parts = [f"URL: {final_url}"]
+    if article.title:
+        header_parts.append(f"Title: {article.title}")
+    await context.bot.send_message(chat.id, "\n".join(header_parts))
+
+    for msg in _format_article_chunks(
+        format_paragraphs_for_telegram(brief),
+        config.TELEGRAM_CHUNK_CHARS,
+    ):
+        try:
+            await context.bot.send_message(chat.id, msg, parse_mode="HTML")
+        except TelegramError:
+            await context.bot.send_message(chat.id, msg)
+
+    if warning:
+        await context.bot.send_message(chat.id, warning)
+
+    domain = trial_domain or registrable_domain_from_url(final_url)
+    if (
+        offer_add_to_list
+        and update.effective_user
+        and domain
+        and is_valid_registrable_domain(domain)
+        and domain not in clickbait_domains
+        and not host_allowed(host or domain, clickbait_domains)
+    ):
+        _, kb = _pending_clickbait_add_put(
+            update.effective_user.id, final_url, domain
+        )
+        await context.bot.send_message(
+            chat.id,
+            f"Add {domain} to the ClickBaitDeflate list?\n"
+            "Future links from this site will be deflated automatically.",
+            reply_markup=kb,
+        )
+
+
+async def cmd_clickbaitdeflate(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    args = context.args or []
+    raw = " ".join(args).strip()
+    url = _extract_first_url(raw) if raw else None
+    if not url:
+        _pending_command_put(
+            update.effective_user.id,
+            "clickbaitdeflate",
+            step="awaiting_url",
+        )
+        await update.message.reply_text(
+            "Send the article URL to deflate.\n\nSend /nevermind to cancel."
+        )
+        return
+    await _deliver_clickbaitdeflate(
+        update, context, url, offer_add_to_list=True
+    )
+
+
+async def cmd_list_clickbaitdeflate(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    domains = sorted(load_clickbait_domains(config.CLICKBAITDEFLATE_FILE))
+    if not domains:
+        await update.message.reply_text(
+            "No ClickBaitDeflate domains yet. Use /clickbaitdeflate <url> and "
+            "accept the prompt to add one."
+        )
+        return
+    await update.message.reply_text(
+        "ClickBaitDeflate domains:\n" + "\n".join(f"• {d}" for d in domains)
+    )
+
+
+async def cmd_remove_clickbaitdeflate(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    args = context.args or []
+    if not args:
+        _pending_command_put(
+            update.effective_user.id,
+            "remove_clickbaitdeflate",
+            step="awaiting_domain",
+        )
+        await update.message.reply_text(
+            "Which ClickBaitDeflate domain should I remove?\n\n"
+            "Send /nevermind to cancel."
+        )
+        return
+    domain = domain_hint_from_user_input(args[0])
+    if not domain:
+        await update.message.reply_text("Could not parse domain.")
+        return
+    domain = normalize_registrable_hint(domain)
+    if remove_clickbait_domain(config.CLICKBAITDEFLATE_FILE, domain):
+        await update.message.reply_text(
+            f"Removed {domain} from the ClickBaitDeflate list."
+        )
+    else:
+        await update.message.reply_text(
+            f"{domain} is not on the ClickBaitDeflate list."
+        )
+
+
+async def on_clickbait_add_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    if not query or not query.data or not update.effective_user:
+        return
+    _purge_expired_pending()
+    data = query.data
+    # cbd:y:<token> or cbd:n:<token>
+    if not data.startswith("cbd:") or data.count(":") < 2:
+        await query.answer()
+        return
+    _, action, token = data.split(":", 2)
+    if action not in ("y", "n"):
+        await query.answer()
+        return
+
+    pending = _pending_clickbait_add_get(token)
+    if pending is None:
+        await query.answer()
+        await query.edit_message_text("This confirmation expired or is invalid.")
+        return
+    if pending.user_id != update.effective_user.id:
+        await query.answer("Not your request.", show_alert=True)
+        return
+
+    await query.answer()
+    _pending_clickbait_add_remove(token)
+
+    if action == "n":
+        await query.edit_message_text(
+            "Okay, domain not added to ClickBaitDeflate."
+        )
+        return
+
+    domain = normalize_registrable_hint(pending.domain)
+    if not is_valid_registrable_domain(domain):
+        await query.edit_message_text(
+            "That domain label is invalid; use /clickbaitdeflate again later."
+        )
+        return
+
+    add_clickbait_domain(config.CLICKBAITDEFLATE_FILE, domain)
+    approved = load_domains(config.DOMAINS_FILE)
+    if domain not in approved:
+        approved.add(domain)
+        save_domains(config.DOMAINS_FILE, approved)
+        await query.edit_message_text(
+            f"Added {domain} to ClickBaitDeflate and the approved domain list."
+        )
+    else:
+        await query.edit_message_text(f"Added {domain} to ClickBaitDeflate.")
+
+
 async def _deliver_user_url_fetch(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -2158,7 +2706,9 @@ async def _deliver_user_url_fetch(
                     )
                     return
         err_text = _fetch_error_reply(e)
-        await _reply_on_chat(update, context, err_text)
+        await _reply_on_chat(
+            update, context, err_text, reply_markup=_error_markup(update, url)
+        )
         if domain_trial:
             await _offer_mark_domain_bad(
                 update,
@@ -2170,7 +2720,12 @@ async def _deliver_user_url_fetch(
         return
     except (httpx.HTTPError, OSError) as e:
         logger.exception("fetch failed")
-        await _reply_on_chat(update, context, f"Network error: {e}")
+        await _reply_on_chat(
+            update,
+            context,
+            f"Network error: {e}",
+            reply_markup=_error_markup(update, url),
+        )
         return
 
     if isinstance(result, FetchOversizeKnown):
@@ -2427,10 +2982,20 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await _bot_send_text(update, context, f"Could not send audio: {e}", chat_id=chat_id)
             return
 
+    fixaword_token = secrets.token_hex(8)
+    PENDING_FIXAWORD_ADD[fixaword_token] = PendingFixAWordAdd(
+        user_id=user_id,
+        url=cached.url,
+        title=cached.title,
+        text=cached.text,
+        audio_paths=list(parts),
+        expires_monotonic=time.monotonic() + config.LAST_ARTICLE_TTL_SECONDS,
+    )
     await context.bot.send_message(
         chat_id,
-        "🎵Anything sound wrong? Tap Fix a word to tune pronunciation.",
-        reply_markup=_after_audio_keyboard(),
+        "🎵Anything sound wrong? Tap Fix a word to tune pronunciation, "
+        "or add this article to your Fix a Word list to come back to it later.",
+        reply_markup=_after_audio_keyboard(fixaword_token),
     )
 
 
@@ -3203,6 +3768,305 @@ async def on_article_action_callback(
         await _start_word_fix_prompt(context, user_id=user_id, chat_id=chat_id)
 
 
+async def on_something_wrong_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """"Something wrong?" menu: open, back, add to bad domains, add to workarounds list."""
+    query = update.callback_query
+    if not query or not query.data or not update.effective_user:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    _purge_expired_pending()
+    action, _, token = query.data.partition(":")
+    pending = PENDING_SOMETHING_WRONG.get(token)
+    if pending is None:
+        await query.answer("This menu expired. Send the URL again.", show_alert=True)
+        return
+    if pending.user_id != update.effective_user.id:
+        await query.answer("Not your request.", show_alert=True)
+        return
+
+    if action == "sw":
+        await query.answer()
+        try:
+            await query.edit_message_reply_markup(
+                reply_markup=_something_wrong_menu_keyboard(token)
+            )
+        except TelegramError:
+            pass
+        return
+    if action == "swx":
+        await query.answer()
+        try:
+            await query.edit_message_reply_markup(reply_markup=pending.back_markup)
+        except TelegramError:
+            pass
+        return
+    if action not in ("swb", "swf"):
+        await query.answer()
+        return
+
+    domain = normalize_registrable_hint(pending.domain)
+    if not is_valid_registrable_domain(domain):
+        await query.answer("Could not work out this site's domain.", show_alert=True)
+        return
+
+    await query.answer()
+    PENDING_SOMETHING_WRONG.pop(token, None)
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except TelegramError:
+        pass
+
+    if action == "swb":
+        add_bad_domain(config.DOMAINS_BAD_FILE, config.DOMAINS_FILE, domain)
+        text = (
+            f"Added {domain} to the bad domains list and removed it from the "
+            "approved list.\nUndo with /remove_bad_domain."
+        )
+    else:
+        is_new = add_workaround(config.WORKAROUNDS_FILE, domain, pending.url)
+        text = (
+            f"Added {domain} to the Find Workarounds list."
+            if is_new
+            else f"{domain} was already on the Find Workarounds list; saved this URL too."
+        ) + "\nSee all with /list_workarounds."
+    await _bot_send_text(update, context, text)
+
+
+async def cmd_list_workarounds(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    sites = load_workarounds(config.WORKAROUNDS_FILE)
+    if not sites:
+        await update.message.reply_text(
+            "The Find Workarounds list is empty. Tap Something wrong? under an "
+            "article to add a site."
+        )
+        return
+    lines = ["Sites needing a workaround:"]
+    for site in sites:
+        lines.append(f"\n• {site['domain']}")
+        for url in (site.get("urls") or [])[-3:]:
+            lines.append(f"    {url}")
+    text = "\n".join(lines)
+    if len(text) > 4000:
+        text = text[:3990] + "\n…"
+    await update.message.reply_text(text, disable_web_page_preview=True)
+
+
+def _fixaword_entry_keyboard(entry_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Fix a word", callback_data=f"fwf:{entry_id}"),
+                InlineKeyboardButton("Regenerate audio", callback_data=f"fwr:{entry_id}"),
+            ],
+            [InlineKeyboardButton("Remove from list", callback_data=f"fwd:{entry_id}")],
+        ]
+    )
+
+
+def _fixaword_entry_label(entry: FixAWordEntry) -> str:
+    return (entry.title or "Untitled").strip()
+
+
+async def cmd_fixaword_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    entries = list_fixaword_entries(config.FIXAWORD_DIR, update.effective_user.id)
+    if not entries:
+        await update.message.reply_text(
+            "No saved articles yet. After audio is generated, tap "
+            "Add article to Fix a Word list."
+        )
+        return
+    entries = entries[:30]
+    lines = ["Saved Fix a Word articles (newest first). Tap one to get the article and audio:"]
+    rows: list[list[InlineKeyboardButton]] = []
+    for i, entry in enumerate(entries, start=1):
+        when = time.strftime("%Y-%m-%d", time.localtime(entry.saved_at))
+        site = _flag_domain_for_url(entry.url) if entry.url.startswith("http") else ""
+        audio = "audio" if entry.audio_paths else "no audio"
+        lines.append(
+            f"{i}. {_fixaword_entry_label(entry)}\n    {site + ', ' if site else ''}{when}, {audio}"
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{i}. {_fixaword_entry_label(entry)}"[:60],
+                    callback_data=f"fwg:{entry.id}",
+                )
+            ]
+        )
+    await update.message.reply_text(
+        "\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(rows)
+    )
+
+
+async def _send_fixaword_entry(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, entry: FixAWordEntry
+) -> None:
+    title = _fixaword_entry_label(entry)
+    # Same layout as when the article was first fetched: header, then text messages.
+    header = []
+    if entry.url:
+        header.append(f"URL: {entry.url}")
+    if entry.title:
+        header.append(f"Title: {entry.title}")
+    if header:
+        await context.bot.send_message(chat_id, "\n".join(header))
+
+    for msg in _format_article_chunks(
+        format_paragraphs_for_telegram(entry.read_text()),
+        config.TELEGRAM_CHUNK_CHARS,
+    ):
+        try:
+            await context.bot.send_message(chat_id, msg, parse_mode="HTML")
+        except TelegramError:
+            await context.bot.send_message(chat_id, msg)
+
+    source_domain = registrable_domain_from_url(entry.url) if entry.url else None
+    performer = domain_to_display_name(source_domain, fallback="News Catcher")
+    paths = entry.audio_paths
+    total = len(paths)
+    if not paths:
+        await context.bot.send_message(chat_id, "(No audio was saved for this article.)")
+    for i, path in enumerate(paths, start=1):
+        part_title = f"{title[:64]} ({i}/{total})" if total > 1 else title[:64]
+        with path.open("rb") as audio_file:
+            await _send_audio(
+                context,
+                chat_id,
+                InputFile(
+                    audio_file,
+                    filename=telegram_audio_filename(
+                        source_domain, entry.title, part=i, total=total
+                    ),
+                ),
+                title=part_title,
+                performer=performer,
+            )
+    await context.bot.send_message(
+        chat_id,
+        "Tap Fix a word to correct a pronunciation in this article.",
+        reply_markup=_fixaword_entry_keyboard(entry.id),
+    )
+
+
+async def on_fixaword_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Fix a Word list: add (fwa), get (fwg), fix (fwf), regenerate (fwr), remove (fwd)."""
+    query = update.callback_query
+    if not query or not query.data or not update.effective_user:
+        return
+    user_id = update.effective_user.id
+    if not _allowed_user(user_id):
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    chat_id = _action_chat_id(update)
+    if chat_id is None:
+        return
+    _purge_expired_pending()
+    action, _, ref = query.data.partition(":")
+
+    if action == "fwa":
+        pending = PENDING_FIXAWORD_ADD.get(ref)
+        if pending is None:
+            await query.answer("This button expired. Generate the audio again.", show_alert=True)
+            return
+        if pending.user_id != user_id:
+            await query.answer("Not your request.", show_alert=True)
+            return
+        await query.answer()
+        PENDING_FIXAWORD_ADD.pop(ref, None)
+        try:
+            await query.edit_message_reply_markup(reply_markup=_after_audio_keyboard())
+        except TelegramError:
+            pass
+        try:
+            entry, created = await asyncio.to_thread(
+                add_fixaword_entry,
+                config.FIXAWORD_DIR,
+                user_id,
+                pending.url,
+                pending.title,
+                pending.text,
+                pending.audio_paths,
+            )
+        except OSError as e:
+            logger.exception("fixaword save failed")
+            await _bot_send_text(update, context, f"Could not save: {e}", chat_id=chat_id)
+            return
+        note = "Added to" if created else "Updated in"
+        extra = "" if entry.audio_paths else "\n(The audio file was no longer on disk; saved the article only.)"
+        await _bot_send_text(
+            update,
+            context,
+            f"{note} your Fix a Word list: {_fixaword_entry_label(entry)}\n"
+            f"Folder: {entry.folder}\nGet it back anytime with /fixaword_list.{extra}",
+            chat_id=chat_id,
+        )
+        return
+
+    entry = get_fixaword_entry(config.FIXAWORD_DIR, user_id, ref)
+    if entry is None:
+        await query.answer("That article is no longer on your list.", show_alert=True)
+        return
+    await query.answer()
+
+    if action == "fwg":
+        try:
+            await _send_fixaword_entry(context, chat_id, entry)
+        except (OSError, TelegramError) as e:
+            logger.exception("fixaword send failed")
+            await _bot_send_text(update, context, f"Could not send: {e}", chat_id=chat_id)
+    elif action == "fwf":
+        try:
+            text = entry.read_text()
+        except OSError as e:
+            await _bot_send_text(update, context, f"Could not read article: {e}", chat_id=chat_id)
+            return
+        await _start_word_fix_prompt(
+            context,
+            user_id=user_id,
+            chat_id=chat_id,
+            article=(entry.title, text),
+        )
+    elif action == "fwr":
+        try:
+            text = entry.read_text()
+        except OSError as e:
+            await _bot_send_text(update, context, f"Could not read article: {e}", chat_id=chat_id)
+            return
+        # _run_speak reads the cached "last article"; point it at this one.
+        save_last_article(
+            config.ARTICLE_CACHE_DIR, user_id, entry.url, entry.title, text
+        )
+        _schedule_speak(update, context)
+    elif action == "fwd":
+        await asyncio.to_thread(remove_fixaword_entry, config.FIXAWORD_DIR, user_id, ref)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
+        await _bot_send_text(
+            update,
+            context,
+            f"Removed from your Fix a Word list: {_fixaword_entry_label(entry)}",
+            chat_id=chat_id,
+        )
+
+
 async def _answer_research_question(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -3499,6 +4363,29 @@ async def _handle_pending_command_message(
             await update.message.reply_text(f"Removed all strip rules for {domain}.")
         else:
             await update.message.reply_text(f"No strip rules found for {domain}.")
+        return True
+
+    if command == "clickbaitdeflate" and step == "awaiting_url":
+        url = _extract_first_url(text)
+        if not url:
+            await update.message.reply_text(
+                "Please send a URL (https://…), or /nevermind to cancel."
+            )
+            return True
+        _pending_command_clear(user_id)
+        await _deliver_clickbaitdeflate(
+            update, context, url, offer_add_to_list=True
+        )
+        return True
+
+    if command == "remove_clickbaitdeflate" and step == "awaiting_domain":
+        domain = domain_hint_from_user_input(text)
+        if not domain:
+            await update.message.reply_text("Could not parse domain.")
+            return True
+        _pending_command_clear(user_id)
+        context.args = [domain]
+        await cmd_remove_clickbaitdeflate(update, context)
         return True
 
     return False
@@ -3913,6 +4800,13 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     _pending_research_chat_clear(user_id)
     if is_google_news_coverage_url(url):
         await _prompt_research_article_count(update, context, query=url)
+        return
+    host = (urlparse(url).hostname or "").lower()
+    clickbait_domains = load_clickbait_domains(config.CLICKBAITDEFLATE_FILE)
+    if host and host_allowed(host, clickbait_domains):
+        await _deliver_clickbaitdeflate(
+            update, context, url, offer_add_to_list=False
+        )
         return
     await _deliver_user_url_fetch(update, context, url, offer_domain_prompt=True)
 
@@ -4773,7 +5667,9 @@ async def on_oversize_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 async def _post_init(app: Application) -> None:
     config.ARTICLE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     config.WATCHLIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config.CLICKBAITDEFLATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     config.ensure_test_articles_dir()
+    config.FIXAWORD_DIR.mkdir(parents=True, exist_ok=True)
     purge_article_cache(config.ARTICLE_CACHE_DIR, config.LAST_ARTICLE_TTL_SECONDS)
     app.bot_data["http_client"] = httpx.AsyncClient(
         timeout=httpx.Timeout(config.FETCH_TIMEOUT_SECONDS),
@@ -4785,7 +5681,22 @@ async def _post_init(app: Application) -> None:
                 BotCommand("start", "Help and how to use the bot"),
                 BotCommand("speak", "Test a phrase, then fix pronunciation"),
                 BotCommand("research", "Deep research: topic, sources, and length"),
+                BotCommand(
+                    "clickbaitdeflate",
+                    "Meat-only brief of a clickbait article (local AI)",
+                ),
+                BotCommand(
+                    "list_clickbaitdeflate", "List ClickBaitDeflate auto-deflate sites"
+                ),
+                BotCommand(
+                    "remove_clickbaitdeflate",
+                    "Remove a site from ClickBaitDeflate",
+                ),
                 BotCommand("fixaword", "Fix a mispronounced word in the last audio"),
+                BotCommand(
+                    "fixaword_list", "Saved Fix a Word articles: get article + audio"
+                ),
+                BotCommand("list_workarounds", "Sites flagged as needing a workaround"),
                 BotCommand("pronounce", "Preview pronunciation samples for a word"),
                 BotCommand("find_pronunciation", "Find saved rules; pronounce or delete"),
                 BotCommand("delete_pronunciation", "Delete a pronunciation rule"),
@@ -4907,8 +5818,15 @@ def main() -> None:
     app.add_handler(CommandHandler("find_pronunciation", cmd_find_pronunciation))
     app.add_handler(CommandHandler("delete_pronunciation", cmd_delete_pronunciation))
     app.add_handler(CommandHandler("fixaword", cmd_fixaword))
+    app.add_handler(CommandHandler("fixaword_list", cmd_fixaword_list))
+    app.add_handler(CommandHandler("list_workarounds", cmd_list_workarounds))
     app.add_handler(CommandHandler("speak", cmd_speak))
     app.add_handler(CommandHandler("research", cmd_research))
+    app.add_handler(CommandHandler("clickbaitdeflate", cmd_clickbaitdeflate))
+    app.add_handler(CommandHandler("list_clickbaitdeflate", cmd_list_clickbaitdeflate))
+    app.add_handler(
+        CommandHandler("remove_clickbaitdeflate", cmd_remove_clickbaitdeflate)
+    )
     app.add_handler(CommandHandler("nevermind", cmd_nevermind))
     app.add_handler(CommandHandler("watch_add", cmd_watch_add))
     app.add_handler(CommandHandler("watch_list", cmd_watch_list))
@@ -4922,6 +5840,8 @@ def main() -> None:
     app.add_handler(CommandHandler("list_strip_rules", cmd_list_strip_rules))
     app.add_handler(CommandHandler("remove_strip_rule", cmd_remove_strip_rule))
     app.add_handler(CallbackQueryHandler(on_eliminate_delete_callback, pattern=r"^ed:"))
+    app.add_handler(CallbackQueryHandler(on_something_wrong_callback, pattern=r"^sw[bfx]?:"))
+    app.add_handler(CallbackQueryHandler(on_fixaword_callback, pattern=r"^fw[agfrd]:"))
     app.add_handler(CallbackQueryHandler(on_pronunciation_callback, pattern=r"^ri?:"))
     app.add_handler(CallbackQueryHandler(on_rule_action_callback, pattern=r"^r[pdna]:"))
     app.add_handler(CallbackQueryHandler(on_speak_phrase_callback, pattern=r"^s:"))
@@ -4929,6 +5849,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(on_research_config_callback, pattern=r"^r[cl]:"))
     app.add_handler(CallbackQueryHandler(on_watch_interval_callback, pattern=r"^w[ai]:"))
     app.add_handler(CallbackQueryHandler(on_watch_post_callback, pattern=r"^w[rsp]:"))
+    app.add_handler(CallbackQueryHandler(on_clickbait_add_callback, pattern=r"^cbd:"))
     app.add_handler(CallbackQueryHandler(on_domain_add_callback, pattern=r"^[yn]:"))
     app.add_handler(CallbackQueryHandler(on_domain_bad_callback, pattern=r"^[bk]:"))
     app.add_handler(CallbackQueryHandler(on_oversize_callback, pattern=r"^[px]:"))

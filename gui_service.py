@@ -83,6 +83,24 @@ def fetch_error_message(exc: FetchError) -> str:
                 "pip install curl_cffi patchright && patchright install chromium",
             ]
         )
+        if domain.lower() in ("reuters.com",) or domain.lower().endswith(".reuters.com"):
+            lines.extend(
+                [
+                    "",
+                    "Reuters DataDome: use headed Chrome (PLAYWRIGHT_HEADLESS=0) under a "
+                    "desktop DISPLAY session.",
+                ]
+            )
+        if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(
+            ".telegraph.co.uk"
+        ):
+            lines.extend(
+                [
+                    "",
+                    "Telegraph Akamai/TollBit: use headed Chrome (PLAYWRIGHT_HEADLESS=0); "
+                    "disable VPN if still blocked.",
+                ]
+            )
         return "\n".join(lines)
     if exc.blocked_domain or message.startswith("HTTP 402") or message.startswith("HTTP 403"):
         domain = exc.blocked_domain or "this site"
@@ -102,6 +120,24 @@ def fetch_error_message(exc: FetchError) -> str:
                 "pip install curl_cffi patchright && patchright install chromium",
             ]
         )
+        if domain.lower() in ("reuters.com",) or domain.lower().endswith(".reuters.com"):
+            lines.extend(
+                [
+                    "",
+                    "Reuters DataDome: use headed Chrome (PLAYWRIGHT_HEADLESS=0) under a "
+                    "desktop DISPLAY session.",
+                ]
+            )
+        if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(
+            ".telegraph.co.uk"
+        ):
+            lines.extend(
+                [
+                    "",
+                    "Telegraph Akamai/TollBit: use headed Chrome (PLAYWRIGHT_HEADLESS=0); "
+                    "disable VPN if still blocked.",
+                ]
+            )
         return "\n".join(lines)
     return message
 

@@ -7,3 +7,4 @@ test_articles/*
 !test_articles/.gitkeep
 credentials/
 briefing.yaml
+FixAWord/

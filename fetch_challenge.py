@@ -20,6 +20,15 @@ _CHALLENGE_MARKERS = (
     "window._pxvid",
     'id="cmsg"',
     "datadome",
+    "captcha-delivery.com",
+    "geo.captcha-delivery.com",
+    "access issue help",
+    "valid tollbit token",
+    "tollbit.dev",
+    "you are not authorized to access this content",
+    "don't have permission to access",
+    "do not have permission to access",
+    "errors.edgesuite.net",
 )
 
 

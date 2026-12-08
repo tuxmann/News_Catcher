@@ -145,7 +145,7 @@ async def try_antibot_fallbacks(
             return _ok_from_bytes(raw, final_url, ct, byte_limit)
 
     if _browser_eligible(hostname):
-        tried.append("headless browser (patchright)")
+        tried.append("browser (patchright)")
         try:
             from fetch_playwright import playwright_fetch_html
         except ImportError as e:
@@ -167,8 +167,9 @@ async def try_antibot_fallbacks(
             logger.info("HTTP %s bypass via browser: %s", http_status, url)
             return _ok_from_bytes(raw, final_url, ct, byte_limit)
         except RuntimeError as e:
+            tried.append(f"browser failed ({e})")
             raise FetchError(
-                str(e),
+                f"HTTP {http_status}",
                 blocked_domain=domain,
                 blocked_url=url,
                 tried_strategies=tried,
@@ -179,7 +180,7 @@ async def try_antibot_fallbacks(
             await close_playwright()
             tried.append(f"browser failed ({e})")
             raise FetchError(
-                f"Browser fetch failed: {e}",
+                f"HTTP {http_status}",
                 blocked_domain=domain,
                 blocked_url=url,
                 tried_strategies=tried,

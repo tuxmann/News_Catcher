@@ -167,6 +167,13 @@ The bot shows inline buttons: **Speak to me**, **Save to disk**, and **Eliminate
 
 Spoken audio uses the site as Telegram **performer** (e.g. `hackaday.com` → `Hackaday`) and prefixes the filename with the site stem.
 
+### Something wrong?
+
+Under each article (and on fetch/extraction errors) there is a **Something wrong?** button with two options:
+
+- **Add to bad domains** — blocks the site (`domains_bad.json`) and removes it from the approved list.
+- **Add to Find Workarounds List** — records the site and URL in `data/find_workarounds.json` (`WORKAROUNDS_FILE`) so you can build a fetch/extract workaround later. View it with `/list_workarounds`.
+
 ### Article text cleanup
 
 Extraction always:
@@ -264,6 +271,8 @@ With one word, Ollama suggests spellings. You get a short audio clip per spellin
 
 After a full **article** speak, tap **Fix a word** or send `/fixaword`.
 
+To come back to an article later, tap **Add article to Fix a Word list** under the audio. The article text and audio are copied into the `FixAWord/` folder (override with `FIXAWORD_DIR`), one subfolder per article. Send `/fixaword_list` to see them; tap one to get the article back as text messages (same as when first fetched) followed by the audio, then **Fix a word**, **Regenerate audio**, or **Remove**. Saving the same URL again replaces the stored copy.
+
 Article **speak** runs in the background — you can fetch the next URL while audio is generating.
 
 ### Deep research
@@ -343,6 +352,8 @@ Many commands work **conversationally**: send the command alone and the bot asks
 | `/find_pronunciation` | Asks search term | `/find_pronunciation <word>` |
 | `/delete_pronunciation` | Asks rule to delete | `/delete_pronunciation <from>` |
 | `/fixaword` | Fix-a-word on last audio | — |
+| `/fixaword_list` | Saved Fix-a-Word articles; tap one to get article + audio | — |
+| `/list_workarounds` | Sites flagged "Find Workarounds" | — |
 | `/eliminate_phrase` | Website → phrase to strip (also: **Eliminate phrase** after an article) | — |
 | `/strip_rule` | Watched site → italic and/or CSS selectors | — |
 | `/list_strip_rules` | List ad/disclaimer strip rules | — |
@@ -404,6 +415,8 @@ Config:
 - `PLAYWRIGHT_FALLBACK_DOMAINS` (used when `AUTO_403_FALLBACKS=0`)
 - `PLAYWRIGHT_TIMEOUT_MS` (default: `60000`)
 - `PLAYWRIGHT_CHANNEL` (optional; defaults to `chrome` when `google-chrome` is installed)
+- `PLAYWRIGHT_HEADLESS` (optional; default headed when `DISPLAY` is set — needed for Telegraph/Akamai and many DataDome pages)
+- `PLAYWRIGHT_CDP_URL` (optional) — attach to Chrome remote debugging; usually unnecessary with headed Chrome
 - `CURL_CFFI_IMPERSONATE` (default: `chrome131`)
 
 To disable fallback, set:
@@ -457,8 +470,15 @@ Reuters uses **DataDome**; a 401 often means anti-bot, not a bad user-agent alon
 - Use a browser-like `USER_AGENT` from `.env.example` (do not append a bot name)
 - Install bypass tools: `pip install curl_cffi patchright && patchright install chromium`
 - Send the URL again — bypass runs automatically after 401
+- Prefer **headed** Chrome: leave `PLAYWRIGHT_HEADLESS` unset (or `0`) and run the bot under a desktop session with `DISPLAY` set. Headless is often blocked; headed system Chrome usually works unattended.
 
 Reuters may still block some server/datacenter IPs; residential connections work more often.
+
+### `HTTP 402` (commonly Telegraph, Le Monde)
+
+Telegraph uses **Akamai/TollBit**. Plain HTTP and headless Chrome often get `402` / Access Denied. Headed Chrome (`PLAYWRIGHT_HEADLESS=0`) typically works automatically on a machine with a display.
+
+Telegraph also uses a **soft paywall** that briefly renders the article, then hides it. The browser fetch polls for ~1–3s and keeps the richest article-body HTML (same idea as a quick Ctrl+A before the overlay).
 
 ### `HTTP 403` (commonly Economist, MarkTechPost)
 
