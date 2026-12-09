@@ -204,6 +204,16 @@ def ensure_test_articles_dir() -> Path:
 AUDIO_OUTPUT_DIR = Path(os.environ.get("AUDIO_OUTPUT_DIR", "data/audio"))
 if not AUDIO_OUTPUT_DIR.is_absolute():
     AUDIO_OUTPUT_DIR = PROJECT_ROOT / AUDIO_OUTPUT_DIR
+# Running averages for TTS throughput (words/sec, chars/sec)
+NERD_STATS_FILE = Path(os.environ.get("NERD_STATS_FILE", "data/tts_nerd_stats.json"))
+if not NERD_STATS_FILE.is_absolute():
+    NERD_STATS_FILE = PROJECT_ROOT / NERD_STATS_FILE
+# Per-user Telegram toggles (nerd flash, TTS ETA, …)
+USER_SETTINGS_FILE = Path(
+    os.environ.get("USER_SETTINGS_FILE", "data/user_settings.json")
+)
+if not USER_SETTINGS_FILE.is_absolute():
+    USER_SETTINGS_FILE = PROJECT_ROOT / USER_SETTINGS_FILE
 # Telegram send_audio limit (bytes); split into parts if larger
 TELEGRAM_AUDIO_MAX_BYTES = _int("TELEGRAM_AUDIO_MAX_BYTES", 48 * 1024 * 1024)
 

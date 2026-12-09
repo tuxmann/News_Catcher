@@ -41,6 +41,7 @@ from research import (
     is_research_article_url,
     run_deep_research,
 )
+from nerd_stats_store import record_full_article_sample
 from tts import synthesize_pronunciation_sample, synthesize_to_mp3
 from tts_branding import build_deep_research_outro_text
 from tts_normalize import add_literal_replacement
@@ -486,14 +487,20 @@ def speak_last_article() -> Path:
         source_domain = None
     else:
         source_domain = registrable_domain_from_url(cached.url)
-    synthesize_to_mp3(
+    result = synthesize_to_mp3(
         cached.text,
         out_path,
         title=cached.title,
         source_domain=source_domain,
         **kwargs,
     )
-    return out_path
+    record_full_article_sample(
+        config.NERD_STATS_FILE,
+        gen_seconds=result.gen_seconds,
+        word_count=result.word_count,
+        char_count=result.char_count,
+    )
+    return result.path
 
 
 @dataclass
@@ -552,7 +559,7 @@ def synthesize_test_phrase(text: str) -> Path:
         raise RuntimeError("Enter some text to test.")
     config.AUDIO_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = config.AUDIO_OUTPUT_DIR / f"gui_test_{int(time.time())}.mp3"
-    synthesize_to_mp3(
+    result = synthesize_to_mp3(
         phrase,
         out_path,
         title=None,
@@ -560,7 +567,7 @@ def synthesize_test_phrase(text: str) -> Path:
         chunk_chars=1000,
         lead_silence_ms=TEST_FIX_LEAD_SILENCE_MS,
     )
-    return out_path
+    return result.path
 
 
 def suggest_test_fix_samples(

@@ -101,7 +101,16 @@ from research import (
     is_research_article_url,
     split_research_display,
 )
+from nerd_stats_store import (
+    estimate_gen_seconds,
+    format_eta_suffix,
+    format_nerd_flash,
+    format_nerdstats_report,
+    load_nerd_stats,
+    record_full_article_sample,
+)
 from tts import (
+    build_narration_text,
     is_speak_phrase,
     split_mp3_for_telegram,
     synthesize_pronunciation_sample,
@@ -112,6 +121,12 @@ from tts_normalize import (
     add_literal_replacement,
     find_literal_replacements,
     remove_literal_replacement,
+)
+from user_settings_store import (
+    UserSettings,
+    format_settings_text,
+    load_user_settings,
+    toggle_user_setting,
 )
 from watchlist import (
     CandidatePost,
@@ -248,6 +263,8 @@ _BOT_COMMAND_NAMES = frozenset(
         "speak",
         "research",
         "nevermind",
+        "nerdstats",
+        "settings",
         "watch_add",
         "watch_list",
         "watch_remove",
@@ -601,6 +618,23 @@ def _after_audio_keyboard(fixaword_token: str | None = None) -> InlineKeyboardMa
             ]
         )
     return InlineKeyboardMarkup(rows)
+
+
+def _settings_keyboard(settings: UserSettings) -> InlineKeyboardMarkup:
+    flash_label = (
+        "Nerd flash: ON → OFF"
+        if settings.show_nerd_flash
+        else "Nerd flash: OFF → ON"
+    )
+    eta_label = (
+        "TTS ETA: ON → OFF" if settings.show_tts_eta else "TTS ETA: OFF → ON"
+    )
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(flash_label, callback_data="ns:flash")],
+            [InlineKeyboardButton(eta_label, callback_data="ns:eta")],
+        ]
+    )
 
 
 def _speak_phrase_keyboard() -> InlineKeyboardMarkup:
@@ -1908,6 +1942,69 @@ async def cmd_nevermind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def cmd_nerdstats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    stats = load_nerd_stats(config.NERD_STATS_FILE)
+    await update.message.reply_text(format_nerdstats_report(stats))
+
+
+async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.message:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await update.message.reply_text("You are not authorized.")
+        return
+    settings = load_user_settings(
+        config.USER_SETTINGS_FILE, update.effective_user.id
+    )
+    await update.message.reply_text(
+        format_settings_text(settings),
+        reply_markup=_settings_keyboard(settings),
+    )
+
+
+async def on_settings_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    if not query or not update.effective_user:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    data = query.data or ""
+    key_map = {"ns:flash": "show_nerd_flash", "ns:eta": "show_tts_eta"}
+    setting_key = key_map.get(data)
+    if not setting_key:
+        await query.answer()
+        return
+    try:
+        settings = toggle_user_setting(
+            config.USER_SETTINGS_FILE,
+            update.effective_user.id,
+            setting_key,
+        )
+    except ValueError:
+        await query.answer("Unknown setting.", show_alert=True)
+        return
+    await query.answer("Updated.")
+    try:
+        await query.edit_message_text(
+            format_settings_text(settings),
+            reply_markup=_settings_keyboard(settings),
+        )
+    except TelegramError:
+        await context.bot.send_message(
+            update.effective_user.id,
+            format_settings_text(settings),
+            reply_markup=_settings_keyboard(settings),
+        )
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_user or not update.message:
         return
@@ -1943,6 +2040,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "     /find_pronunciation <word> — find saved rules; pronounce or delete\n"
         "     /delete_pronunciation <from> — remove a rule from tts_replacements.json\n"
         "     /add_pronunciation <from> <to> — add a rule without audio preview\n"
+        "     /nerdstats — TTS throughput averages (words/sec, chars/sec)\n"
+        "     /settings — toggle nerd flash and TTS ETA\n"
         "     /nevermind — cancel fix-a-word or other in-progress prompts\n"
         "Filter: /eliminate_phrase — I'll ask for the website, then the phrase to strip\n"
         "        /list_eliminate_phrases [site], /remove_eliminate_phrase <site> <phrase>\n"
@@ -2925,10 +3024,18 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
+    user_settings = load_user_settings(config.USER_SETTINGS_FILE, user_id)
+    eta_suffix = ""
+    if user_settings.show_tts_eta:
+        approx_chars = len(build_narration_text(cached.title, cached.text))
+        eta_suffix = format_eta_suffix(
+            estimate_gen_seconds(config.NERD_STATS_FILE, approx_chars)
+        )
     await _bot_send_text(
         update,
         context,
-        "🎵Generating audio… this may take a few minutes. "
+        "🎵Generating audio… this may take a few minutes."
+        f"{eta_suffix} "
         "You can fetch another article while you wait.",
         chat_id=chat_id,
     )
@@ -2944,7 +3051,7 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     out_path = config.AUDIO_OUTPUT_DIR / f"{user_id}_{int(time.time())}_{out_name}"
 
     try:
-        await asyncio.to_thread(
+        tts_result = await asyncio.to_thread(
             synthesize_to_mp3,
             cached.text,
             out_path,
@@ -2956,6 +3063,14 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         logger.exception("TTS failed")
         await _bot_send_text(update, context, f"Could not generate audio: {e}", chat_id=chat_id)
         return
+
+    stats = record_full_article_sample(
+        config.NERD_STATS_FILE,
+        gen_seconds=tts_result.gen_seconds,
+        word_count=tts_result.word_count,
+        char_count=tts_result.char_count,
+    )
+    out_path = tts_result.path
 
     parts = split_mp3_for_telegram(out_path, config.TELEGRAM_AUDIO_MAX_BYTES)
     title = (cached.title or "Article")[:64]
@@ -2981,6 +3096,19 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         except TelegramError as e:
             await _bot_send_text(update, context, f"Could not send audio: {e}", chat_id=chat_id)
             return
+
+    if user_settings.show_nerd_flash:
+        await _bot_send_text(
+            update,
+            context,
+            format_nerd_flash(
+                gen_seconds=tts_result.gen_seconds,
+                word_count=tts_result.word_count,
+                char_count=tts_result.char_count,
+                stats=stats,
+            ),
+            chat_id=chat_id,
+        )
 
     fixaword_token = secrets.token_hex(8)
     PENDING_FIXAWORD_ADD[fixaword_token] = PendingFixAWordAdd(
@@ -5701,6 +5829,8 @@ async def _post_init(app: Application) -> None:
                 BotCommand("find_pronunciation", "Find saved rules; pronounce or delete"),
                 BotCommand("delete_pronunciation", "Delete a pronunciation rule"),
                 BotCommand("add_pronunciation", "Add a pronunciation rule (no audio)"),
+                BotCommand("nerdstats", "TTS throughput averages (words/sec)"),
+                BotCommand("settings", "Toggle nerd flash and TTS ETA"),
                 BotCommand("nevermind", "Cancel in-progress prompts; wait for URL"),
                 BotCommand("watch_add", "Watch a blog for new posts"),
                 BotCommand("watch_list", "List watched blogs"),
@@ -5828,6 +5958,8 @@ def main() -> None:
         CommandHandler("remove_clickbaitdeflate", cmd_remove_clickbaitdeflate)
     )
     app.add_handler(CommandHandler("nevermind", cmd_nevermind))
+    app.add_handler(CommandHandler("nerdstats", cmd_nerdstats))
+    app.add_handler(CommandHandler("settings", cmd_settings))
     app.add_handler(CommandHandler("watch_add", cmd_watch_add))
     app.add_handler(CommandHandler("watch_list", cmd_watch_list))
     app.add_handler(CommandHandler("watch_remove", cmd_watch_remove))
@@ -5844,6 +5976,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(on_fixaword_callback, pattern=r"^fw[agfrd]:"))
     app.add_handler(CallbackQueryHandler(on_pronunciation_callback, pattern=r"^ri?:"))
     app.add_handler(CallbackQueryHandler(on_rule_action_callback, pattern=r"^r[pdna]:"))
+    app.add_handler(CallbackQueryHandler(on_settings_callback, pattern=r"^ns:"))
     app.add_handler(CallbackQueryHandler(on_speak_phrase_callback, pattern=r"^s:"))
     app.add_handler(CallbackQueryHandler(on_word_fix_callback, pattern=r"^wf:"))
     app.add_handler(CallbackQueryHandler(on_research_config_callback, pattern=r"^r[cl]:"))

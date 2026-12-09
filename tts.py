@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import config
@@ -15,6 +17,33 @@ from tts_branding import build_intro_text, build_outro_text
 from tts_normalize import normalize_for_tts
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TtsSynthesisResult:
+    """MP3 path plus wall-clock generation metrics for the synthesized narration."""
+
+    path: Path
+    gen_seconds: float
+    word_count: int
+    char_count: int
+    chunk_count: int
+
+    @property
+    def words_per_second(self) -> float:
+        if self.gen_seconds <= 0:
+            return 0.0
+        return self.word_count / self.gen_seconds
+
+    @property
+    def chars_per_second(self) -> float:
+        if self.gen_seconds <= 0:
+            return 0.0
+        return self.char_count / self.gen_seconds
+
+
+def count_words(text: str) -> int:
+    return len(text.split())
 
 # Lazy-loaded KittenTTS instances (model download + ONNX init is expensive).
 _tts_models: dict[str, object] = {}
@@ -229,7 +258,7 @@ def synthesize_to_mp3(
     chunk_chars: int | None = None,
     lead_silence_ms: int | None = None,
     skip_enabled_check: bool = False,
-) -> Path:
+) -> TtsSynthesisResult:
     """
     Synthesize narration to a single MP3 file.
     Raises RuntimeError if TTS is disabled or dependencies are missing.
@@ -237,6 +266,9 @@ def synthesize_to_mp3(
     When source_domain is set and TTS_SOURCE_BRANDING_ENABLED, prepends an intro
     ("From {site} dot com.") and appends an outro ("That's the end from …").
     Pass outro_text to append a custom closing line instead of the domain outro.
+
+    Returns the output path plus wall-clock generation metrics. Callers that want
+    running averages should record via nerd_stats_store for full articles only.
     """
     if not skip_enabled_check and not config.TTS_ENABLED:
         raise RuntimeError("TTS is disabled (set TTS_ENABLED=1).")
@@ -259,11 +291,16 @@ def synthesize_to_mp3(
     if outro_text:
         chunks.append(normalize_for_tts(outro_text))
 
+    spoken = " ".join(chunk.strip() for chunk in chunks if chunk.strip())
+    word_count = count_words(spoken)
+    char_count = len(spoken)
+
     model_name = (model_name or config.TTS_MODEL).strip()
     if not model_name:
         raise RuntimeError("TTS_MODEL is not set.")
     voice = voice or config.TTS_VOICE
 
+    t0 = time.perf_counter()
     model = _load_kittentts(model_name)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,7 +322,21 @@ def synthesize_to_mp3(
             wav_paths.insert(0, silence)
         _concat_wavs_to_mp3(wav_paths, output_path)
 
-    return output_path
+    gen_seconds = time.perf_counter() - t0
+    logger.info(
+        "TTS done in %.2fs (%s words, %s chars, %s chunks)",
+        gen_seconds,
+        word_count,
+        char_count,
+        len(chunks),
+    )
+    return TtsSynthesisResult(
+        path=output_path,
+        gen_seconds=gen_seconds,
+        word_count=word_count,
+        char_count=char_count,
+        chunk_count=len(chunks),
+    )
 
 
 def pronunciation_sample_phrase(variant: str) -> str:
@@ -301,13 +352,14 @@ def synthesize_pronunciation_sample(
 ) -> Path:
     """Synthesize a short MP3 for one spelling variant (for /pronounce)."""
     phrase = pronunciation_sample_phrase(variant)
-    return synthesize_to_mp3(
+    result = synthesize_to_mp3(
         phrase,
         output_path,
         title=None,
         chunk_chars=300,
         lead_silence_ms=lead_silence_ms,
     )
+    return result.path
 
 
 def list_available_voices(model_name: str | None = None) -> list[str]:
