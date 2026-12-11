@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -166,6 +167,99 @@ class TestExtractFixtures(unittest.TestCase):
                     article.text.lower(),
                     f"expected {needle!r} in extraction for {filename}",
                 )
+
+
+class TestBloombergNextData(unittest.TestCase):
+    def test_reads_full_body_from_next_data_not_dom_teaser(self) -> None:
+        next_payload = {
+            "props": {
+                "pageProps": {
+                    "story": {
+                        "headline": "Sample Bloomberg Column",
+                        "byline": "Jane Doe",
+                        "publishedAt": "2026-12-02T12:33:04.740Z",
+                        "body": {
+                            "type": "document",
+                            "content": [
+                                {
+                                    "type": "paragraph",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "value": "Teaser paragraph one about big government.",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "type": "paragraph",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "value": "Teaser paragraph two stays visible in the DOM.",
+                                        }
+                                    ],
+                                },
+                                {"type": "inline-recirc", "content": []},
+                                {
+                                    "type": "paragraph",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "value": (
+                                                "Hidden metered paragraph three mentions "
+                                                "tariffs and Nvidia boardroom pressure."
+                                            ),
+                                        }
+                                    ],
+                                },
+                                {
+                                    "type": "paragraph",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "value": "More From Bloomberg Opinion:",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "type": "paragraph",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "value": (
+                                                "Want more Bloomberg Opinion? "
+                                                "OPIN <GO>. Or subscribe to our daily newsletter."
+                                            ),
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        html = f"""
+<html><body>
+<article>
+<p>Teaser paragraph one about big government.</p>
+<p>Teaser paragraph two stays visible in the DOM.</p>
+</article>
+<script id="__NEXT_DATA__" type="application/json">{json.dumps(next_payload)}</script>
+</body></html>
+""".encode()
+        article = extract_article(
+            html,
+            "https://www.bloomberg.com/opinion/articles/2026-12-02/sample",
+        )
+        self.assertEqual(article.title, "Sample Bloomberg Column")
+        self.assertEqual(article.author, "Jane Doe")
+        self.assertEqual(article.date, "2026-12-02T12:33:04.740Z")
+        self.assertIn("tariffs and Nvidia boardroom pressure", article.text)
+        self.assertIn("Teaser paragraph one", article.text)
+        self.assertNotIn("More From Bloomberg Opinion", article.text)
+        self.assertNotIn("OPIN <GO>", article.text)
+        self.assertGreater(article.text.count("\n\n"), 1)
 
 
 if __name__ == "__main__":

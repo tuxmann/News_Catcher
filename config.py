@@ -124,6 +124,10 @@ else:
 # Optional: attach to an already-running Chrome (remote debugging) before launching.
 # Prefer headed auto-launch for unattended use; CDP is only needed for rare sticky captchas.
 PLAYWRIGHT_CDP_URL = os.environ.get("PLAYWRIGHT_CDP_URL", "").strip()
+# Persistent Chrome profile for anti-bot fetches. DataDome (NYT) often never clears in
+# ephemeral Playwright contexts; a real profile directory usually does within seconds.
+_pw_profile_raw = os.environ.get("PLAYWRIGHT_USER_DATA_DIR", "data/playwright_profile").strip()
+PLAYWRIGHT_USER_DATA_DIR = Path(_pw_profile_raw or "data/playwright_profile")
 
 # On HTTP 403, try WordPress REST API before headless browser (no Cloudflare on many hosts).
 _wp_api_raw = os.environ.get("WORDPRESS_API_DOMAINS")

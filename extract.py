@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from article_filters import strip_eliminated_phrases
 from article_format import (
@@ -17,6 +17,18 @@ from article_strip import apply_text_strip_rules, prepare_html_for_extract
 import trafilatura
 from lxml import html
 from readability import Document
+
+_NEXT_DATA_RE = re.compile(
+    r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+
+_BLOOMBERG_BOILERPLATE = re.compile(
+    r"^(?:more from bloomberg opinion:|"
+    r"want more bloomberg opinion\b|"
+    r".*\bopin\s*<go>\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -108,6 +120,117 @@ def _clean_caption(text: str | None) -> str | None:
     return cleaned or None
 
 
+def _is_bloomberg_url(source_url: str) -> bool:
+    host = (urlparse(source_url).hostname or "").lower().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host == "bloomberg.com" or host.endswith(".bloomberg.com")
+
+
+def _bloomberg_inline_text(node: object) -> str:
+    """Flatten Bloomberg story JSON inline nodes to plain text."""
+    if not isinstance(node, dict):
+        return ""
+    if node.get("type") == "text" and isinstance(node.get("value"), str):
+        return node["value"]
+    parts: list[str] = []
+    for child in node.get("content") or []:
+        parts.append(_bloomberg_inline_text(child))
+    return "".join(parts)
+
+
+def _bloomberg_block_text(block: object) -> str | None:
+    if not isinstance(block, dict):
+        return None
+    btype = block.get("type")
+    if btype == "paragraph":
+        text = " ".join(_bloomberg_inline_text(block).split()).strip()
+        if not text or _BLOOMBERG_BOILERPLATE.match(text):
+            return None
+        return text
+    if btype == "heading":
+        text = " ".join(_bloomberg_inline_text(block).split()).strip()
+        return text or None
+    return None
+
+
+def _bloomberg_story_from_next_data(raw_html: str) -> dict | None:
+    match = _NEXT_DATA_RE.search(raw_html)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    story = (
+        (payload.get("props") or {}).get("pageProps") or {}
+    ).get("story")
+    return story if isinstance(story, dict) else None
+
+
+def _extract_bloomberg_next_data(
+    raw_html: str,
+) -> tuple[str | None, str | None, str | None, str] | None:
+    """
+    Bloomberg meters the visible DOM but still embeds the full story body in
+    __NEXT_DATA__ for many articles. Prefer that over trafilatura's teaser.
+    """
+    story = _bloomberg_story_from_next_data(raw_html)
+    if not story:
+        return None
+    body = story.get("body")
+    if not isinstance(body, dict):
+        return None
+    paras: list[str] = []
+    for block in body.get("content") or []:
+        text = _bloomberg_block_text(block)
+        if text:
+            paras.append(text)
+    if len(paras) < 2:
+        return None
+    text = "\n\n".join(paras)
+    title = story.get("headline") or story.get("seoHeadline")
+    if isinstance(title, str):
+        title = title.replace("\xa0", " ").strip() or None
+    else:
+        title = None
+    author = story.get("byline")
+    if not isinstance(author, str) or not author.strip():
+        authors = story.get("authors")
+        if isinstance(authors, list) and authors:
+            first = authors[0]
+            if isinstance(first, dict) and isinstance(first.get("name"), str):
+                author = first["name"].strip() or None
+            else:
+                author = None
+        else:
+            author = None
+    else:
+        author = author.strip()
+    date = story.get("publishedAt")
+    if not isinstance(date, str) or not date.strip():
+        date = None
+    else:
+        date = date.strip()
+    return title, author, date, text
+
+
+def _finalize_extracted_text(
+    text: str,
+    *,
+    source_url: str,
+    title: str | None,
+) -> str:
+    text = normalize_paragraph_spacing(text)
+    text = strip_newsletter_signup_paragraphs(text)
+    text = strip_eliminated_phrases(text, source_url)
+    text = strip_link_only_paragraphs(text)
+    text = strip_stray_emphasis_markers(text)
+    text = deduplicate_article_text(text, title=title)
+    text = apply_text_strip_rules(text, source_url)
+    return text
+
+
 def _looks_like_image_url(url: str) -> bool:
     u = url.lower()
     return any(ext in u for ext in (".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif"))
@@ -190,6 +313,18 @@ def extract_article(html_bytes: bytes, source_url: str) -> ExtractedArticle:
     # Watchlist sites may strip affiliate/disclaimer blocks before extraction.
     raw = prepare_html_for_extract(raw, source_url)
 
+    if _is_bloomberg_url(source_url):
+        bloomberg = _extract_bloomberg_next_data(raw)
+        if bloomberg is not None:
+            title, author, date, text = bloomberg
+            return ExtractedArticle(
+                title=title,
+                author=author,
+                date=date,
+                text=_finalize_extracted_text(text, source_url=source_url, title=title),
+                images=images,
+            )
+
     meta = trafilatura.extract_metadata(raw, default_url=source_url)
     text = trafilatura.extract(
         raw,
@@ -204,34 +339,22 @@ def extract_article(html_bytes: bytes, source_url: str) -> ExtractedArticle:
     date = meta.date if meta else None
 
     if text and text.strip():
-        text = normalize_paragraph_spacing(text)
-        text = strip_newsletter_signup_paragraphs(text)
-        text = strip_eliminated_phrases(text, source_url)
-        text = strip_link_only_paragraphs(text)
-        text = strip_stray_emphasis_markers(text)
-        text = deduplicate_article_text(text, title=title)
-        # After dedupe so trailing italic ads aren't hidden behind duplicated body copy.
-        text = apply_text_strip_rules(text, source_url)
         return ExtractedArticle(
             title=title,
             author=author,
             date=date,
-            text=text,
+            text=_finalize_extracted_text(text, source_url=source_url, title=title),
             images=images,
         )
 
     doc = Document(raw)
     summary_html = doc.summary()
     fallback_text = _readability_paragraph_text(summary_html)
-    fallback_text = normalize_paragraph_spacing(fallback_text)
-    fallback_text = strip_newsletter_signup_paragraphs(fallback_text)
-    fallback_text = strip_eliminated_phrases(fallback_text, source_url)
-    fallback_text = strip_link_only_paragraphs(fallback_text)
-    fallback_text = strip_stray_emphasis_markers(fallback_text)
     summary_title = doc.title()
     final_title = summary_title or title
-    fallback_text = deduplicate_article_text(fallback_text, title=final_title)
-    fallback_text = apply_text_strip_rules(fallback_text, source_url)
+    fallback_text = _finalize_extracted_text(
+        fallback_text, source_url=source_url, title=final_title
+    )
 
     return ExtractedArticle(
         title=final_title,

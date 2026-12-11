@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlparse
 
 from domains_store import host_allowed
@@ -13,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _playwright = None
 _browser = None
+_persistent_context = None
 _cdp_mode = False
 _lock = asyncio.Lock()
 
@@ -37,7 +40,12 @@ _PAGE_READY_JS = """
   if (t.includes("javascript appears to have")) return false;
   if (b.includes("please enable javascript")) return false;
   if (document.getElementById("cmsg")) return false;
+  // DataDome interstitial (NYT et al.): keep waiting while captcha host is present.
+  if (h.includes("captcha-delivery.com") || h.includes("geo.captcha-delivery.com")) return false;
+  if (h.includes("datadome") && body.length < 2000) return false;
+  // Bare domain titles usually mean the challenge shell, not the article.
   if ((t === "reuters.com" || t === "www.reuters.com") && body.length < 500) return false;
+  if ((t === "nytimes.com" || t === "www.nytimes.com") && body.length < 2000) return false;
   return true;
 }
 """
@@ -125,8 +133,14 @@ async def _async_playwright_module():
 
 
 async def close_playwright() -> None:
-    global _playwright, _browser, _cdp_mode
+    global _playwright, _browser, _persistent_context, _cdp_mode
     async with _lock:
+        if _persistent_context is not None:
+            try:
+                await _persistent_context.close()
+            except Exception as e:
+                logger.debug("persistent context close: %s", e)
+            _persistent_context = None
         if _browser is not None:
             try:
                 # CDP: disconnect only (does not quit the user's Chrome).
@@ -143,13 +157,54 @@ async def close_playwright() -> None:
         _cdp_mode = False
 
 
-async def _launch_chromium(pw, *, channel: str, headless: bool):
+def _launch_args() -> list[str]:
     # Off-screen when headed so unattended desktops are not disrupted.
-    args = [
+    return [
         "--disable-blink-features=AutomationControlled",
         "--window-position=-2400,-2400",
         "--window-size=1280,720",
     ]
+
+
+async def _launch_persistent_context(pw, *, channel: str, headless: bool, user_data_dir: Path):
+    user_data_dir.mkdir(parents=True, exist_ok=True)
+    args = _launch_args()
+    launch_kwargs: dict = {
+        "user_data_dir": str(user_data_dir),
+        "headless": headless,
+        "args": args,
+        "viewport": {"width": 1280, "height": 720},
+        "locale": "en-US",
+        "timezone_id": "America/Los_Angeles",
+    }
+    if channel:
+        launch_kwargs["channel"] = channel
+    try:
+        context = await pw.chromium.launch_persistent_context(**launch_kwargs)
+    except Exception as e:
+        if channel:
+            logger.warning(
+                "Chromium channel %r unavailable (%s); using bundled browser",
+                channel,
+                e,
+            )
+            launch_kwargs.pop("channel", None)
+            context = await pw.chromium.launch_persistent_context(**launch_kwargs)
+        else:
+            raise
+    logger.info(
+        "Launched persistent Chromium for anti-bot fetch "
+        "(headless=%s, channel=%r, profile=%s)",
+        headless,
+        channel or "bundled",
+        user_data_dir,
+    )
+    return context
+
+
+async def _launch_chromium(pw, *, channel: str, headless: bool):
+    """Ephemeral browser launch (legacy / research helpers)."""
+    args = _launch_args()
     launch_kwargs: dict = {
         "headless": headless,
         "args": args,
@@ -176,41 +231,115 @@ async def _launch_chromium(pw, *, channel: str, headless: bool):
     return browser
 
 
-async def _get_browser():
-    global _playwright, _browser, _cdp_mode
+async def _ensure_playwright():
+    global _playwright
+    if _playwright is not None:
+        return _playwright
+    async_playwright = await _async_playwright_module()
+    try:
+        _playwright = await async_playwright().start()
+    except Exception as e:
+        raise RuntimeError(
+            "Browser automation is not installed. Run: pip install patchright && "
+            "patchright install chromium"
+        ) from e
+    return _playwright
+
+
+async def _get_shared_context():
+    """
+    Shared browser context for article fetches.
+
+    Prefer CDP when configured. Otherwise use a persistent Chrome profile —
+    DataDome (NYT) clears for persistent contexts but often never clears for
+    ephemeral Playwright contexts.
+    """
+    global _browser, _persistent_context, _cdp_mode
     async with _lock:
-        if _browser is None:
-            async_playwright = await _async_playwright_module()
+        import config
+
+        if _cdp_mode and _browser is not None and _browser.contexts:
+            return _browser.contexts[0]
+        if _persistent_context is not None:
+            return _persistent_context
+
+        pw = await _ensure_playwright()
+        cdp_url = config.PLAYWRIGHT_CDP_URL
+        if cdp_url:
             try:
-                _playwright = await async_playwright().start()
+                _browser = await pw.chromium.connect_over_cdp(cdp_url)
+                _cdp_mode = True
+                logger.info("Connected to Chrome via CDP: %s", cdp_url)
+                if _browser.contexts:
+                    return _browser.contexts[0]
+                raise RuntimeError("CDP Chrome has no browser contexts")
             except Exception as e:
-                raise RuntimeError(
-                    "Browser automation is not installed. Run: pip install patchright && "
-                    "patchright install chromium"
-                ) from e
-            import config
+                logger.warning(
+                    "PLAYWRIGHT_CDP_URL=%r unavailable (%s); launching Chromium",
+                    cdp_url,
+                    e,
+                )
+                _browser = None
+                _cdp_mode = False
 
-            cdp_url = config.PLAYWRIGHT_CDP_URL
-            if cdp_url:
-                try:
-                    _browser = await _playwright.chromium.connect_over_cdp(cdp_url)
-                    _cdp_mode = True
-                    logger.info("Connected to Chrome via CDP: %s", cdp_url)
-                    return _browser
-                except Exception as e:
-                    logger.warning(
-                        "PLAYWRIGHT_CDP_URL=%r unavailable (%s); launching Chromium",
-                        cdp_url,
-                        e,
-                    )
+        _persistent_context = await _launch_persistent_context(
+            pw,
+            channel=config.PLAYWRIGHT_CHANNEL,
+            headless=config.PLAYWRIGHT_HEADLESS,
+            user_data_dir=config.PLAYWRIGHT_USER_DATA_DIR,
+        )
+        return _persistent_context
 
-            _cdp_mode = False
-            _browser = await _launch_chromium(
-                _playwright,
-                channel=config.PLAYWRIGHT_CHANNEL,
-                headless=config.PLAYWRIGHT_HEADLESS,
-            )
+
+async def _get_browser():
+    """
+    Return a Browser instance.
+
+    Prefer the shared CDP browser when attached. Otherwise launch an ephemeral
+    Chromium (used by research Full Coverage scraping). Article fetches should
+    use playwright_page() / persistent context instead.
+    """
+    global _browser, _cdp_mode
+    async with _lock:
+        import config
+
+        if _browser is not None:
+            return _browser
+        pw = await _ensure_playwright()
+        cdp_url = config.PLAYWRIGHT_CDP_URL
+        if cdp_url:
+            try:
+                _browser = await pw.chromium.connect_over_cdp(cdp_url)
+                _cdp_mode = True
+                logger.info("Connected to Chrome via CDP: %s", cdp_url)
+                return _browser
+            except Exception as e:
+                logger.warning(
+                    "PLAYWRIGHT_CDP_URL=%r unavailable (%s); launching Chromium",
+                    cdp_url,
+                    e,
+                )
+        _cdp_mode = False
+        _browser = await _launch_chromium(
+            pw,
+            channel=config.PLAYWRIGHT_CHANNEL,
+            headless=config.PLAYWRIGHT_HEADLESS,
+        )
         return _browser
+
+
+@asynccontextmanager
+async def playwright_page():
+    """Open a page on the shared anti-bot context; closes the page on exit."""
+    context = await _get_shared_context()
+    page = await context.new_page()
+    try:
+        yield page
+    finally:
+        try:
+            await page.close()
+        except Exception as e:
+            logger.debug("page close: %s", e)
 
 
 def _final_url_allowed(final_url: str, allowed_domains: set[str], allow_http: bool) -> bool:
@@ -241,29 +370,12 @@ async def playwright_fetch_html(
     overriding the browser UA often mismatches TLS/CDP fingerprints and triggers
     blocks (e.g. marktechpost.com with a desktop Chrome 131 string).
 
-    By default launches headed system Chrome when a display is available (works for
-    Telegraph/Akamai and many DataDome pages without manual CAPTCHA). Optional
-    PLAYWRIGHT_CDP_URL is tried first when set.
+    By default launches headed system Chrome with a persistent profile when a
+    display is available (needed for NYT/DataDome; also helps Telegraph/Akamai).
+    Optional PLAYWRIGHT_CDP_URL is tried first when set.
     """
     del user_agent
-    browser = await _get_browser()
-    own_context = False
-    page = None
-    context = None
-    try:
-        if _cdp_mode and browser.contexts:
-            # Reuse the default profile context so DataDome/Cloudflare cookies apply.
-            context = browser.contexts[0]
-            page = await context.new_page()
-        else:
-            context = await browser.new_context(
-                viewport={"width": 1280, "height": 720},
-                locale="en-US",
-                timezone_id="America/Los_Angeles",
-            )
-            own_context = True
-            page = await context.new_page()
-
+    async with playwright_page() as page:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         poll_ms = min(timeout_ms, 90_000)
         await page.wait_for_function(
@@ -289,14 +401,3 @@ async def playwright_fetch_html(
             )
         raw = html.encode("utf-8")
         return raw, final_url, "text/html; charset=utf-8"
-    finally:
-        if page is not None:
-            try:
-                await page.close()
-            except Exception as e:
-                logger.debug("page close: %s", e)
-        if own_context and context is not None:
-            try:
-                await context.close()
-            except Exception as e:
-                logger.debug("context close: %s", e)

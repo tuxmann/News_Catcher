@@ -92,6 +92,14 @@ def fetch_error_message(exc: FetchError) -> str:
                     "desktop DISPLAY session.",
                 ]
             )
+        if domain.lower() in ("nytimes.com",) or domain.lower().endswith(".nytimes.com"):
+            lines.extend(
+                [
+                    "",
+                    "NYT DataDome: needs headed Chrome with a persistent profile "
+                    "(PLAYWRIGHT_HEADLESS=0, DISPLAY set).",
+                ]
+            )
         if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(
             ".telegraph.co.uk"
         ):
@@ -127,6 +135,14 @@ def fetch_error_message(exc: FetchError) -> str:
                     "",
                     "Reuters DataDome: use headed Chrome (PLAYWRIGHT_HEADLESS=0) under a "
                     "desktop DISPLAY session.",
+                ]
+            )
+        if domain.lower() in ("nytimes.com",) or domain.lower().endswith(".nytimes.com"):
+            lines.extend(
+                [
+                    "",
+                    "NYT DataDome: needs headed Chrome with a persistent profile "
+                    "(PLAYWRIGHT_HEADLESS=0, DISPLAY set).",
                 ]
             )
         if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(

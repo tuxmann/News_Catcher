@@ -159,6 +159,13 @@ def _antibot_domain_hint(domain: str) -> list[str]:
             "is available (PLAYWRIGHT_HEADLESS=0). Ensure google-chrome is installed "
             "and the bot runs under a desktop session (DISPLAY set).",
         ]
+    if d in ("nytimes.com",) or d.endswith(".nytimes.com"):
+        return [
+            "",
+            "NYT uses DataDome. Bypass needs headed Chrome with a persistent profile "
+            "(PLAYWRIGHT_HEADLESS=0, DISPLAY set; profile in PLAYWRIGHT_USER_DATA_DIR). "
+            "/fix_403 alone will not help if the browser challenge never clears.",
+        ]
     if d in ("telegraph.co.uk",) or d.endswith(".telegraph.co.uk"):
         return [
             "",
