@@ -6,13 +6,13 @@ import logging
 
 import httpx
 
-import config
+from newscatcher import config
 from briefing.ingest import FeedItem
 from briefing.synthesize import ArticleSnippet
-from domains_store import load_domains
-from extract import extract_article
-from article_recover import recover_extracted_article
-from fetch import FetchOk, fetch_url
+from newscatcher.domains_store import load_domains
+from newscatcher.extract import extract_article
+from newscatcher.article_recover import recover_extracted_article
+from newscatcher.fetch import FetchOk, fetch_url
 
 logger = logging.getLogger(__name__)
 

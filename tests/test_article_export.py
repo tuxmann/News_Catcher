@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from article_cache import CachedArticle
-from article_export import (
+from newscatcher.article_cache import CachedArticle
+from newscatcher.article_export import (
     domain_to_display_name,
     is_save_to_disk_phrase,
     save_article_text_file,

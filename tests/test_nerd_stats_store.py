@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nerd_stats_store import (
+from newscatcher.nerd_stats_store import (
     estimate_gen_seconds,
     format_duration,
     format_eta_suffix,

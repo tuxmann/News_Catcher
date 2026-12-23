@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from fetch import FetchError
-from gui_service import fetch_error_message
+from newscatcher.fetch import FetchError
+from newscatcher.gui_service import fetch_error_message
 
 
 class TestGuiFetchErrorMessage(unittest.TestCase):

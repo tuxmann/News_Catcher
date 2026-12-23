@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fixaword_store import add_entry, get_entry, is_valid_entry_id, list_entries, remove_entry
-from workarounds_store import add_workaround, load_workarounds
+from newscatcher.fixaword_store import add_entry, get_entry, is_valid_entry_id, list_entries, remove_entry
+from newscatcher.workarounds_store import add_workaround, load_workarounds
 
 
 def _audio(tmp_path: Path, name: str, data: bytes = b"ID3") -> Path:

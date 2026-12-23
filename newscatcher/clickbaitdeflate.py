@@ -7,8 +7,8 @@ from pathlib import Path
 
 import httpx
 
-import config
-from ollama_util import resolve_ollama_model
+from . import config
+from .ollama_util import resolve_ollama_model
 
 logger = logging.getLogger(__name__)
 

@@ -9,8 +9,8 @@ from urllib.parse import urlparse, urljoin
 
 import httpx
 
-import config
-from domains_store import host_allowed
+from . import config
+from .domains_store import host_allowed
 
 
 class FetchError(Exception):
@@ -210,7 +210,7 @@ async def fetch_url(
                 await resp.aclose()
                 response_closed = True
                 if status in config.ANTIBOT_FALLBACK_STATUSES:
-                    from fetch_403 import try_antibot_fallbacks
+                    from .fetch_403 import try_antibot_fallbacks
 
                     return await try_antibot_fallbacks(
                         client,
@@ -255,11 +255,11 @@ async def fetch_url(
             # Treat that like 403 so curl_cffi / Chrome fallbacks still run.
             ctype = (ct or "").lower()
             if (not ctype or "html" in ctype or "xml" in ctype) and raw:
-                from fetch_challenge import looks_like_challenge_page
+                from .fetch_challenge import looks_like_challenge_page
 
                 html_text = raw.decode("utf-8", errors="replace")
                 if looks_like_challenge_page(html_text):
-                    from fetch_403 import try_antibot_fallbacks
+                    from .fetch_403 import try_antibot_fallbacks
 
                     return await try_antibot_fallbacks(
                         client,

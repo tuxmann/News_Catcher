@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from chrome_cookies import _host_matches_allowlist
+from newscatcher.chrome_cookies import _host_matches_allowlist
 
 
 class TestChromeCookieHostMatch(unittest.TestCase):

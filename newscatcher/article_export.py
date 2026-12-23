@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from article_cache import CachedArticle
+from .article_cache import CachedArticle
 
 SAVE_TO_DISK_PHRASE_RE = re.compile(
     r"^newscatcher\s*,?\s*save\s+to\s+disk\s*$",

@@ -8,10 +8,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-import config
-from tts_acronym import apply_short_caps_acronyms
-from tts_month import apply_month_abbreviations
-from tts_numbers import apply_long_numbers
+from . import config
+from .tts_acronym import apply_short_caps_acronyms
+from .tts_month import apply_month_abbreviations
+from .tts_numbers import apply_long_numbers
 
 logger = logging.getLogger(__name__)
 

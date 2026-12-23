@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from fetch_challenge import looks_like_challenge_page
+from newscatcher.fetch_challenge import looks_like_challenge_page
 
 
 class TestLooksLikeChallengePage(unittest.TestCase):

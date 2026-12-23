@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from user_settings_store import (
+from newscatcher.user_settings_store import (
     default_user_settings,
     format_settings_text,
     load_user_settings,

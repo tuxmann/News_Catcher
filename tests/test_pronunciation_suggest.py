@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from pronunciation_suggest import _parse_suggestion_list
+from newscatcher.pronunciation_suggest import _parse_suggestion_list
 
 
 class TestParseSuggestionList(unittest.TestCase):

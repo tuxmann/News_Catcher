@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from article_export import title_to_filename_stem
+from .article_export import title_to_filename_stem
 
 _lock = threading.Lock()
 

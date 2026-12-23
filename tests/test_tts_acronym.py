@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import unittest
 
-from tts_acronym import (
+from newscatcher.tts_acronym import (
     apply_short_caps_acronyms,
     is_word_covered_by_literal_rules,
     letter_hyphenate,
     sentence_triplet_at_offset,
     split_sentences,
 )
-from tts_normalize import LiteralReplacement, TtsReplacementRules, clear_rules_cache
+from newscatcher.tts_normalize import LiteralReplacement, TtsReplacementRules, clear_rules_cache
 
 
 class TestTtsAcronymHelpers(unittest.TestCase):

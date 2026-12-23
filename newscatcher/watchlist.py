@@ -13,8 +13,8 @@ from urllib.parse import urljoin, urlparse
 import feedparser
 import httpx
 
-from domains_store import registrable_domain_from_url
-from watchlist_store import (
+from .domains_store import registrable_domain_from_url
+from .watchlist_store import (
     MAX_POSTS_PER_SITE,
     WatchedPost,
     WatchedSite,

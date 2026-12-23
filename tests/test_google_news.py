@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from google_news import is_google_news_article_url, resolve_google_news_url
+from newscatcher.google_news import is_google_news_article_url, resolve_google_news_url
 
 
 class TestGoogleNewsUrl(unittest.TestCase):

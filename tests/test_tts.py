@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from tts import build_narration_text, chunk_text_for_tts, is_speak_phrase
+from newscatcher.tts import build_narration_text, chunk_text_for_tts, is_speak_phrase
 
 
 class TestSpeakPhrase(unittest.TestCase):

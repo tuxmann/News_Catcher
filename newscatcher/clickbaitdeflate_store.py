@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Iterable
 
-from domains_store import normalize_registrable_hint
+from .domains_store import normalize_registrable_hint
 
 _lock = threading.Lock()
 

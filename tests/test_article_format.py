@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from article_format import (
+from newscatcher.article_format import (
     body_starts_with_title,
     deduplicate_article_text,
     emphasis_to_telegram_html,

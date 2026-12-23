@@ -6,7 +6,7 @@ import json
 import unittest
 from pathlib import Path
 
-from extract import extract_article
+from newscatcher.extract import extract_article
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 

@@ -8,8 +8,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
-from domains_store import host_allowed
-from fetch_challenge import looks_like_challenge_page
+from .domains_store import host_allowed
+from .fetch_challenge import looks_like_challenge_page
 
 logger = logging.getLogger(__name__)
 
@@ -273,8 +273,7 @@ async def _get_shared_context():
     """
     global _browser, _persistent_context, _cdp_mode
     async with _lock:
-        import config
-
+        from . import config
         if _cdp_mode and _browser is not None and _browser.contexts:
             return _browser.contexts[0]
         if _persistent_context is not None:
@@ -311,13 +310,12 @@ async def _get_shared_context():
 
 async def _import_desktop_chrome_cookies(context) -> None:
     """Best-effort copy of allowlisted cookies from the user's desktop Chrome."""
-    import config
-
+    from . import config
     if not config.PLAYWRIGHT_IMPORT_CHROME_COOKIES:
         return
     try:
-        from chrome_cookies import load_chrome_cookies_for_domains
-        from domains_store import load_domains
+        from .chrome_cookies import load_chrome_cookies_for_domains
+        from .domains_store import load_domains
 
         cookies = load_chrome_cookies_for_domains(load_domains(config.DOMAINS_FILE))
         if cookies:
@@ -371,8 +369,7 @@ async def _get_browser():
     """
     global _browser, _cdp_mode
     async with _lock:
-        import config
-
+        from . import config
         if _browser is not None:
             return _browser
         pw = await _ensure_playwright()

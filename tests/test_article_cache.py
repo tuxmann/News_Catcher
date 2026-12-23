@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from article_cache import load_last_article, purge_expired, save_last_article
+from newscatcher.article_cache import load_last_article, purge_expired, save_last_article
 
 
 class TestArticleCache(unittest.TestCase):

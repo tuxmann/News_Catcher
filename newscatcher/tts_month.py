@@ -8,12 +8,12 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-import config
-from ollama_util import resolve_ollama_model
-from tts_acronym import is_word_covered_by_literal_rules, sentence_triplet_at_offset
+from . import config
+from .ollama_util import resolve_ollama_model
+from .tts_acronym import is_word_covered_by_literal_rules, sentence_triplet_at_offset
 
 if TYPE_CHECKING:
-    from tts_normalize import TtsReplacementRules
+    from .tts_normalize import TtsReplacementRules
 
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tts_normalize import (
+from newscatcher.tts_normalize import (
     LiteralReplacement,
     RegexReplacement,
     TtsReplacementRules,

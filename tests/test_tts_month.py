@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from tts_month import (
+from newscatcher.tts_month import (
     apply_month_abbreviations,
     looks_like_month_date_following,
     month_full_name,
 )
-from tts_normalize import LiteralReplacement, TtsReplacementRules, clear_rules_cache
+from newscatcher.tts_normalize import LiteralReplacement, TtsReplacementRules, clear_rules_cache
 
 
 class TestMonthHelpers(unittest.TestCase):

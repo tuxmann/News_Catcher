@@ -11,10 +11,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import config
-from article_format import body_starts_with_title, strip_emphasis_markers
-from tts_branding import build_intro_text, build_outro_text
-from tts_normalize import normalize_for_tts
+from . import config
+from .article_format import body_starts_with_title, strip_emphasis_markers
+from .tts_branding import build_intro_text, build_outro_text
+from .tts_normalize import normalize_for_tts
 
 logger = logging.getLogger(__name__)
 

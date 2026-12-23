@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from article_strip import (
+from newscatcher.article_strip import (
     SiteStripRules,
     apply_html_selectors,
     apply_text_strip_rules,
@@ -18,7 +18,7 @@ from article_strip import (
     strip_trailing_emphasis_paragraphs,
     upsert_site_rules,
 )
-from extract import extract_article
+from newscatcher.extract import extract_article
 
 
 class TestTrailingEmphasis(unittest.TestCase):
@@ -94,7 +94,7 @@ class TestWatchlistGate(unittest.TestCase):
                 path=rules_path,
             )
             url = "https://electrek.co/2026/09/04/example/"
-            with patch("article_strip.config.WATCHLIST_FILE", watch_path):
+            with patch("newscatcher.article_strip.config.WATCHLIST_FILE", watch_path):
                 self.assertIsNotNone(
                     rules_for_url(url, path=rules_path, watchlist_path=watch_path)
                 )
@@ -139,8 +139,8 @@ class TestWatchlistGate(unittest.TestCase):
             )
             url = "https://electrek.co/x/"
             with (
-                patch("article_strip.config.WATCHLIST_FILE", watch_path),
-                patch("article_strip.config.ARTICLE_STRIP_RULES_FILE", rules_path),
+                patch("newscatcher.article_strip.config.WATCHLIST_FILE", watch_path),
+                patch("newscatcher.article_strip.config.ARTICLE_STRIP_RULES_FILE", rules_path),
             ):
                 cleaned = prepare_html_for_extract(html, url)
                 self.assertNotIn("FTC", cleaned)
@@ -194,8 +194,8 @@ class TestExtractElectrekStyle(unittest.TestCase):
                 path=rules_path,
             )
             with (
-                patch("article_strip.config.WATCHLIST_FILE", watch_path),
-                patch("article_strip.config.ARTICLE_STRIP_RULES_FILE", rules_path),
+                patch("newscatcher.article_strip.config.WATCHLIST_FILE", watch_path),
+                patch("newscatcher.article_strip.config.ARTICLE_STRIP_RULES_FILE", rules_path),
             ):
                 article = extract_article(
                     html, "https://electrek.co/2026/09/04/rivian-example/"

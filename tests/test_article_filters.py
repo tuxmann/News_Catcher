@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from article_filters import (
+from newscatcher.article_filters import (
     add_eliminate_phrase,
     remove_eliminate_phrase,
     strip_eliminated_phrases,

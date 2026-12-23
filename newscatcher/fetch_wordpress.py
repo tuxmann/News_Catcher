@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from domains_store import host_allowed
+from .domains_store import host_allowed
 
 logger = logging.getLogger(__name__)
 

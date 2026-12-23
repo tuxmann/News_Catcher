@@ -6,11 +6,11 @@ import logging
 import re
 from urllib.parse import quote, urlparse
 
-import config
-from domains_store import load_domains
-from extract import ExtractedArticle, extract_article
-from fetch_archive import fetch_archive_html
-from fetch_curl_cffi import curl_cffi_fetch_html
+from . import config
+from .domains_store import load_domains
+from .extract import ExtractedArticle, extract_article
+from .fetch_archive import fetch_archive_html
+from .fetch_curl_cffi import curl_cffi_fetch_html
 
 logger = logging.getLogger(__name__)
 

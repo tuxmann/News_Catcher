@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from fetch_wordpress import (
+from newscatcher.fetch_wordpress import (
     post_id_from_article_url,
     slug_from_article_url,
     slug_variants_from_article_url,

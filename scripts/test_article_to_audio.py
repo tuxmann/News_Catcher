@@ -7,7 +7,7 @@ lets you pick an article and voice(s), then generates audio.
 
 Run from the project root:
 
-    python test_article_to_audio.py
+    python scripts/test_article_to_audio.py
 
 Requires: KittenTTS 0.8.1 (see requirements.txt), ffmpeg on PATH, espeak-ng.
 """
@@ -20,8 +20,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-import config
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from newscatcher import config
 # ---------------------------------------------------------------------------
 # SETTINGS — TTS defaults (same meaning as .env.example / Telegram bot)
 # ---------------------------------------------------------------------------
@@ -163,7 +166,7 @@ def _title_from_input_path(input_file: Path) -> str:
 
 
 def main() -> int:
-    from tts import list_available_voices, synthesize_to_mp3
+    from newscatcher.tts import list_available_voices, synthesize_to_mp3
 
     articles_dir = config.ensure_test_articles_dir()
 

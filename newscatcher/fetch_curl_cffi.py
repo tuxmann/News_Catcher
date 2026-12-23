@@ -6,11 +6,11 @@ import asyncio
 import logging
 from urllib.parse import urlparse
 
-from domains_store import host_allowed
+from .domains_store import host_allowed
 
 logger = logging.getLogger(__name__)
 
-from fetch_challenge import looks_like_challenge_page
+from .fetch_challenge import looks_like_challenge_page
 
 
 def _final_url_allowed(final_url: str, allowed_domains: set[str], allow_http: bool) -> bool:

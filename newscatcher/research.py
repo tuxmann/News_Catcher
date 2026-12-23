@@ -12,13 +12,13 @@ import feedparser
 import httpx
 from lxml import html as lxml_html
 
-import config
+from . import config
 from briefing.fetch_articles import fetch_snippets
 from briefing.ingest import FeedItem
 from briefing.synthesize import ArticleSnippet
-from domains_store import host_allowed, load_domains
-from google_news import is_google_news_article_url, resolve_google_news_url
-from ollama_util import resolve_ollama_model
+from .domains_store import host_allowed, load_domains
+from .google_news import is_google_news_article_url, resolve_google_news_url
+from .ollama_util import resolve_ollama_model
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ async def _extract_coverage_items_playwright(
     The page is JS-rendered; static HTML has no publisher URLs. Article cards link
     to news.google.com/read/… URLs that must be decoded to publisher URLs.
     """
-    from fetch_playwright import _get_browser
+    from .fetch_playwright import _get_browser
 
     timeout_ms = int(config.FETCH_TIMEOUT_SECONDS * 1000)
     browser = await _get_browser()
@@ -285,7 +285,7 @@ async def _extract_coverage_items_playwright(
 async def _fetch_coverage_html(url: str, allowed_domains: set[str]) -> bytes:
     timeout_ms = int(config.FETCH_TIMEOUT_SECONDS * 1000)
     try:
-        from fetch_playwright import playwright_fetch_html
+        from .fetch_playwright import playwright_fetch_html
 
         html_bytes, _, _ = await playwright_fetch_html(
             url,

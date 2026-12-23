@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tts_normalize import add_literal_replacement, clear_rules_cache, load_tts_replacement_rules
+from newscatcher.tts_normalize import add_literal_replacement, clear_rules_cache, load_tts_replacement_rules
 
 
 class TestAddLiteralReplacement(unittest.TestCase):

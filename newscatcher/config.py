@@ -8,8 +8,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
-
 
 def _float(name: str, default: float) -> float:
     raw = os.environ.get(name)
@@ -37,7 +35,35 @@ def _bool(name: str, default: bool = False) -> bool:
     return default
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
+
+# Supporting JSON/text files now live in config/; keep old root paths working.
+_MOVED_CONFIG_NAMES = frozenset(
+    {
+        "domains.json",
+        "domains_bad.json",
+        "tts_replacements.json",
+        "clickbaitdeflate_prompt.txt",
+        "briefing.yaml.example",
+    }
+)
+
+
+def resolve_project_path(raw: str | Path) -> Path:
+    """Resolve a relative project path, including legacy root config filenames."""
+    path = Path(raw)
+    if path.is_absolute():
+        return path
+    direct = PROJECT_ROOT / path
+    if direct.exists():
+        return direct
+    if path.parent in (Path("."), Path("config")) and path.name in _MOVED_CONFIG_NAMES:
+        moved = PROJECT_ROOT / "config" / path.name
+        if moved.exists() or path.parent == Path("."):
+            return moved
+    return direct
+
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 # Bot API HTTP timeouts (seconds). write_timeout must cover large MP3 uploads.
@@ -51,12 +77,10 @@ ALLOWED_TELEGRAM_USER_IDS: frozenset[int] = frozenset(
     if x.strip().isdigit()
 )
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "").strip()
-DOMAINS_FILE = Path(os.environ.get("DOMAINS_FILE", "domains.json"))
-if not DOMAINS_FILE.is_absolute():
-    DOMAINS_FILE = PROJECT_ROOT / DOMAINS_FILE
-DOMAINS_BAD_FILE = Path(os.environ.get("DOMAINS_BAD_FILE", "domains_bad.json"))
-if not DOMAINS_BAD_FILE.is_absolute():
-    DOMAINS_BAD_FILE = PROJECT_ROOT / DOMAINS_BAD_FILE
+DOMAINS_FILE = resolve_project_path(os.environ.get("DOMAINS_FILE", "config/domains.json"))
+DOMAINS_BAD_FILE = resolve_project_path(
+    os.environ.get("DOMAINS_BAD_FILE", "config/domains_bad.json")
+)
 # 1 = ask before adding unknown hosts to domains.json; 0 = auto-add them.
 ASK_ADD_DOMAIN = _bool("ASK_ADD_DOMAIN", True)
 ELIMINATE_PHRASES_FILE = Path(
@@ -181,9 +205,9 @@ TTS_MODEL = os.environ.get("TTS_MODEL", "KittenML/kitten-tts-mini-0.8").strip()
 TTS_VOICE = os.environ.get("TTS_VOICE", "Jasper").strip()
 TTS_CHUNK_CHARS = _int("TTS_CHUNK_CHARS", 3500)
 TTS_NORMALIZE_ENABLED = _bool("TTS_NORMALIZE_ENABLED", True)
-TTS_REPLACEMENTS_FILE = Path(os.environ.get("TTS_REPLACEMENTS_FILE", "tts_replacements.json"))
-if not TTS_REPLACEMENTS_FILE.is_absolute():
-    TTS_REPLACEMENTS_FILE = PROJECT_ROOT / TTS_REPLACEMENTS_FILE
+TTS_REPLACEMENTS_FILE = resolve_project_path(
+    os.environ.get("TTS_REPLACEMENTS_FILE", "config/tts_replacements.json")
+)
 # Short ALL-CAPS tokens (no tts_replacements rule): Ollama decides acronym vs emphasis
 TTS_ACRONYM_ENABLED = _bool("TTS_ACRONYM_ENABLED", True)
 TTS_ACRONYM_OLLAMA_ENABLED = _bool("TTS_ACRONYM_OLLAMA_ENABLED", True)
@@ -245,9 +269,9 @@ TELEGRAM_AUDIO_MAX_BYTES = _int("TELEGRAM_AUDIO_MAX_BYTES", 48 * 1024 * 1024)
 
 # Phase 2: overnight briefing → Google Drive
 BRIEFING_ENABLED = _bool("BRIEFING_ENABLED", False)
-BRIEFING_CONFIG_FILE = Path(os.environ.get("BRIEFING_CONFIG_FILE", "briefing.yaml"))
-if not BRIEFING_CONFIG_FILE.is_absolute():
-    BRIEFING_CONFIG_FILE = PROJECT_ROOT / BRIEFING_CONFIG_FILE
+BRIEFING_CONFIG_FILE = resolve_project_path(
+    os.environ.get("BRIEFING_CONFIG_FILE", "briefing.yaml")
+)
 GOOGLE_DRIVE_FOLDER_ID = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "").strip()
 GOOGLE_APPLICATION_CREDENTIALS = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
 BRIEFING_RETENTION_DAYS = _int("BRIEFING_RETENTION_DAYS", 7)
@@ -270,11 +294,11 @@ CLICKBAITDEFLATE_FILE = Path(
 )
 if not CLICKBAITDEFLATE_FILE.is_absolute():
     CLICKBAITDEFLATE_FILE = PROJECT_ROOT / CLICKBAITDEFLATE_FILE
-CLICKBAITDEFLATE_PROMPT_FILE = Path(
-    os.environ.get("CLICKBAITDEFLATE_PROMPT_FILE", "clickbaitdeflate_prompt.txt")
+CLICKBAITDEFLATE_PROMPT_FILE = resolve_project_path(
+    os.environ.get(
+        "CLICKBAITDEFLATE_PROMPT_FILE", "config/clickbaitdeflate_prompt.txt"
+    )
 )
-if not CLICKBAITDEFLATE_PROMPT_FILE.is_absolute():
-    CLICKBAITDEFLATE_PROMPT_FILE = PROJECT_ROOT / CLICKBAITDEFLATE_PROMPT_FILE
 CLICKBAITDEFLATE_OLLAMA_TIMEOUT = _int("CLICKBAITDEFLATE_OLLAMA_TIMEOUT", 300)
 CLICKBAITDEFLATE_MAX_ARTICLE_CHARS = _int("CLICKBAITDEFLATE_MAX_ARTICLE_CHARS", 12000)
 

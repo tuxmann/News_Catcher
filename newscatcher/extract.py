@@ -7,13 +7,13 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
-from article_filters import strip_eliminated_phrases
-from article_format import (
+from .article_filters import strip_eliminated_phrases
+from .article_format import (
     deduplicate_article_text,
     strip_link_only_paragraphs,
     strip_stray_emphasis_markers,
 )
-from article_strip import apply_text_strip_rules, prepare_html_for_extract
+from .article_strip import apply_text_strip_rules, prepare_html_for_extract
 import trafilatura
 from lxml import html
 from readability import Document

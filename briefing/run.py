@@ -10,14 +10,14 @@ from pathlib import Path
 
 import httpx
 
-import config
+from newscatcher import config
 from briefing.config_loader import load_briefing_config
 from briefing.drive import delete_files_older_than, upload_file
 from briefing.fetch_articles import fetch_snippets
 from briefing.ingest import collect_feed_items
 from briefing.planner import ScriptBudget
 from briefing.synthesize import synthesize_deep_dive_section, synthesize_script
-from tts import synthesize_to_mp3
+from newscatcher.tts import synthesize_to_mp3
 
 logger = logging.getLogger(__name__)
 

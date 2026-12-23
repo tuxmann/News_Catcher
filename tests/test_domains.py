@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from domains_store import (
+from newscatcher.domains_store import (
     add_bad_domain,
     bad_domain_refusal_message,
     host_allowed,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from tts_normalize import TtsReplacementRules, clear_rules_cache, normalize_for_tts
-from tts_numbers import apply_long_numbers, number_token_to_words
+from newscatcher.tts_normalize import TtsReplacementRules, clear_rules_cache, normalize_for_tts
+from newscatcher.tts_numbers import apply_long_numbers, number_token_to_words
 
 
 class TestNumberTokenToWords(unittest.TestCase):

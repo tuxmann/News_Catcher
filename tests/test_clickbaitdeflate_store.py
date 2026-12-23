@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from clickbaitdeflate_store import (
+from newscatcher.clickbaitdeflate_store import (
     add_clickbait_domain,
     load_clickbait_domains,
     remove_clickbait_domain,
     save_clickbait_domains,
 )
-from domains_store import host_allowed
+from newscatcher.domains_store import host_allowed
 
 
 class TestClickbaitDeflateStore(unittest.TestCase):

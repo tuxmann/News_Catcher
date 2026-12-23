@@ -12,10 +12,10 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import config
-from article_filters import normalize_site_key
-from domains_store import host_allowed, registrable_domain_from_url
-from watchlist_store import load_watchlist
+from . import config
+from .article_filters import normalize_site_key
+from .domains_store import host_allowed, registrable_domain_from_url
+from .watchlist_store import load_watchlist
 
 logger = logging.getLogger(__name__)
 

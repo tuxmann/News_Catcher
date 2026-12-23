@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tts_normalize import normalize_for_tts
+from .tts_normalize import normalize_for_tts
 
 
 def domain_to_spoken_name(domain: str, *, apply_pronunciation_rules: bool = True) -> str:

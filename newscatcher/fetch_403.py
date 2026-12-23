@@ -7,11 +7,11 @@ from urllib.parse import urlparse
 
 import httpx
 
-import config
-from domains_store import host_allowed
-from fallback_domains_store import record_fallback_domain
-from fetch import FetchError, FetchOk, FetchOversizeKnown
-from fetch_wordpress import wordpress_fetch_html
+from . import config
+from .domains_store import host_allowed
+from .fallback_domains_store import record_fallback_domain
+from .fetch import FetchError, FetchOk, FetchOversizeKnown
+from .fetch_wordpress import wordpress_fetch_html
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ def _auto_fallbacks_enabled() -> bool:
 def _recorded_domains() -> set[str]:
     if not config.USE_RECORDED_403_FALLBACKS:
         return set()
-    from fallback_domains_store import load_recorded_fallback_domains
+    from .fallback_domains_store import load_recorded_fallback_domains
 
     return load_recorded_fallback_domains()
 
@@ -108,7 +108,7 @@ async def _playwright_fetch_once(
     allow_http: bool,
     user_agent: str,
 ) -> tuple[bytes, str, str | None]:
-    from fetch_playwright import playwright_fetch_html
+    from .fetch_playwright import playwright_fetch_html
 
     return await playwright_fetch_html(
         url,
@@ -132,7 +132,7 @@ async def _playwright_fetch_with_relaunch(
     Fetch via Chromium. For Reuters/DataDome, one persistent-profile relaunch
     after failure often clears a wedged challenge session.
     """
-    from fetch_playwright import close_playwright
+    from .fetch_playwright import close_playwright
 
     try:
         return await _playwright_fetch_once(
@@ -179,7 +179,7 @@ async def try_browser_only_fetch(
         record_fallback_domain(domain)
 
     try:
-        from fetch_playwright import playwright_fetch_html  # noqa: F401
+        from .fetch_playwright import playwright_fetch_html  # noqa: F401
     except ImportError as e:
         raise FetchError(
             f"HTTP {http_status} — site blocked plain HTTP. Install bypass tools:\n"
@@ -209,7 +209,7 @@ async def try_browser_only_fetch(
             tried_strategies=tried,
         ) from e
     except Exception as e:
-        from fetch_playwright import close_playwright
+        from .fetch_playwright import close_playwright
 
         await close_playwright()
         tried.append(f"browser failed ({e})")
@@ -257,7 +257,7 @@ async def try_antibot_fallbacks(
 
     if _curl_cffi_eligible(hostname):
         tried.append("TLS impersonation (curl_cffi)")
-        from fetch_curl_cffi import curl_cffi_fetch_html
+        from .fetch_curl_cffi import curl_cffi_fetch_html
 
         result = await curl_cffi_fetch_html(
             url,
@@ -274,7 +274,7 @@ async def try_antibot_fallbacks(
     if _browser_eligible(hostname):
         tried.append("browser (patchright)")
         try:
-            from fetch_playwright import playwright_fetch_html  # noqa: F401
+            from .fetch_playwright import playwright_fetch_html  # noqa: F401
         except ImportError as e:
             raise FetchError(
                 f"HTTP {http_status} — site blocked plain HTTP. Install bypass tools:\n"
@@ -303,7 +303,7 @@ async def try_antibot_fallbacks(
                 tried_strategies=tried,
             ) from e
         except Exception as e:
-            from fetch_playwright import close_playwright
+            from .fetch_playwright import close_playwright
 
             await close_playwright()
             tried.append(f"browser failed ({e})")

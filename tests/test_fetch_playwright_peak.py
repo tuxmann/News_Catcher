@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from fetch_playwright import _should_keep_peak
+from newscatcher.fetch_playwright import _should_keep_peak
 
 
 class TestShouldKeepPeak(unittest.TestCase):

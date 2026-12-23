@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import config
+from newscatcher import config
 from briefing.run import run_briefing
 
 
 def main() -> None:
     if not config.BRIEFING_CONFIG_FILE.is_file():
         raise SystemExit(
-            f"Create {config.BRIEFING_CONFIG_FILE} from briefing.yaml.example"
+            f"Create {config.BRIEFING_CONFIG_FILE} from config/briefing.yaml.example"
         )
     path = run_briefing()
     print(f"Briefing complete: {path}")

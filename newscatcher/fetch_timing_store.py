@@ -6,7 +6,7 @@ import json
 import threading
 from pathlib import Path
 
-from nerd_stats_store import format_duration
+from .nerd_stats_store import format_duration
 
 _lock = threading.Lock()
 _MAX_SAMPLES = 20

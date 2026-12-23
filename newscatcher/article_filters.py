@@ -7,8 +7,8 @@ import re
 import threading
 from pathlib import Path
 
-import config
-from domains_store import (
+from . import config
+from .domains_store import (
     host_allowed,
     is_valid_registrable_domain,
     normalize_registrable_hint,

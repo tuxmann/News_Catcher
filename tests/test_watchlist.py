@@ -7,14 +7,14 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from watchlist import (
+from newscatcher.watchlist import (
     CandidatePost,
     domain_hint_from_user_input,
     first_paragraph,
     format_site_digest,
     strip_html_to_text,
 )
-from watchlist_store import (
+from newscatcher.watchlist_store import (
     WatchedPost,
     WatchedSite,
     current_slot_start,
@@ -36,7 +36,7 @@ from watchlist_store import (
 class TestWatchlistStore(unittest.TestCase):
     def test_upsert_and_remove(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "watchlist.json"
+            path = Path(tmp) / "newscatcher.watchlist.json"
             site = WatchedSite(domain="example.com", check_interval_minutes=30)
             upsert_site(path, site)
             loaded = load_watchlist(path)

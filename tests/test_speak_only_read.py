@@ -78,7 +78,7 @@ class TestArticleActionsKeyboard(unittest.TestCase):
         self.assertNotIn("Read article", restored_labels)
 
     def test_settings_keyboard_is_two_columns(self) -> None:
-        from user_settings_store import default_user_settings
+        from newscatcher.user_settings_store import default_user_settings
 
         markup = bot._settings_keyboard(default_user_settings())
         self.assertEqual(len(markup.inline_keyboard[0]), 2)

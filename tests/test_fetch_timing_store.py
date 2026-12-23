@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fetch_timing_store import (
+from newscatcher.fetch_timing_store import (
     estimate_fetch_seconds,
     format_fetch_status,
     format_slow_fetch_notice,

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from briefing.synthesize import ArticleSnippet
-from research import (
+from newscatcher.research import (
     RESEARCH_LENGTH_PRESETS,
     ResearchOptions,
     answer_research_followup,
@@ -49,8 +49,8 @@ class TestGoogleNewsRss(unittest.TestCase):
 
 
 class TestSynthesizeResearchArticle(unittest.TestCase):
-    @patch("research.httpx.Client")
-    @patch("research.resolve_ollama_model")
+    @patch("newscatcher.research.httpx.Client")
+    @patch("newscatcher.research.resolve_ollama_model")
     def test_parses_headline(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -74,8 +74,8 @@ class TestSynthesizeResearchArticle(unittest.TestCase):
         self.assertNotIn("HEADLINE:", body)
         self.assertIsNone(warning)
 
-    @patch("research.httpx.Client")
-    @patch("research.resolve_ollama_model")
+    @patch("newscatcher.research.httpx.Client")
+    @patch("newscatcher.research.resolve_ollama_model")
     def test_prompt_requests_prose_not_lists(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -117,8 +117,8 @@ class TestResearchOptions(unittest.TestCase):
 
 
 class TestResearchFollowup(unittest.TestCase):
-    @patch("research.httpx.Client")
-    @patch("research.resolve_ollama_model")
+    @patch("newscatcher.research.httpx.Client")
+    @patch("newscatcher.research.resolve_ollama_model")
     def test_followup_uses_article_context(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -175,7 +175,7 @@ class TestFormatResearchDisplay(unittest.TestCase):
 
 class TestSplitResearchDisplay(unittest.TestCase):
     def test_splits_at_sources_divider(self) -> None:
-        from research import SOURCES_DIVIDER
+        from newscatcher.research import SOURCES_DIVIDER
 
         display = format_research_display(
             topic="Iran",

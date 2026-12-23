@@ -10,10 +10,10 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-import config
-import gui_service as svc
-from gui_audio import GuiAudioPlayer, format_time
-from research import SOURCES_DIVIDER
+from newscatcher import config
+from newscatcher import gui_service as svc
+from newscatcher.gui_audio import GuiAudioPlayer, format_time
+from newscatcher.research import SOURCES_DIVIDER
 
 logger = logging.getLogger(__name__)
 

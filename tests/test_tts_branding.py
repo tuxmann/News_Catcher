@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from tts import build_acrossfade_filter
-from tts_branding import build_intro_text, build_outro_text, domain_to_spoken_name
+from newscatcher.tts import build_acrossfade_filter
+from newscatcher.tts_branding import build_intro_text, build_outro_text, domain_to_spoken_name
 
 
 class TestDomainSpokenName(unittest.TestCase):
@@ -32,7 +32,7 @@ class TestDomainSpokenName(unittest.TestCase):
         )
 
     def test_fox10_pronunciation_rules(self) -> None:
-        from tts_normalize import TtsReplacementRules, normalize_for_tts
+        from newscatcher.tts_normalize import TtsReplacementRules, normalize_for_tts
 
         name = domain_to_spoken_name("fox10phoenix.com", apply_pronunciation_rules=False)
         rules = TtsReplacementRules(
@@ -47,7 +47,7 @@ class TestDomainSpokenName(unittest.TestCase):
         self.assertIsNone(build_outro_text("  "))
 
     def test_deep_research_outro(self) -> None:
-        from tts_branding import build_deep_research_outro_text
+        from newscatcher.tts_branding import build_deep_research_outro_text
 
         self.assertEqual(
             build_deep_research_outro_text(),

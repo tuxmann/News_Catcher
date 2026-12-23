@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import feedparser
 
 from briefing.config_loader import BriefingConfig
-from domains_store import host_allowed, load_domains
+from newscatcher.domains_store import host_allowed, load_domains
 
 logger = logging.getLogger(__name__)
 

@@ -34,36 +34,36 @@ from telegram.ext import (
 )
 from telegram.request import HTTPXRequest
 
-import config
-from article_filters import (
+from newscatcher import config
+from newscatcher.article_filters import (
     add_eliminate_phrase,
     load_eliminate_phrases,
     normalize_site_key,
     remove_eliminate_phrase,
 )
-from article_format import format_paragraphs_for_telegram
-from fixaword_store import (
+from newscatcher.article_format import format_paragraphs_for_telegram
+from newscatcher.fixaword_store import (
     FixAWordEntry,
     add_entry as add_fixaword_entry,
     get_entry as get_fixaword_entry,
     list_entries as list_fixaword_entries,
     remove_entry as remove_fixaword_entry,
 )
-from workarounds_store import add_workaround, load_workarounds
-from article_cache import load_last_article, purge_expired as purge_article_cache, save_last_article
-from article_export import (
+from newscatcher.workarounds_store import add_workaround, load_workarounds
+from newscatcher.article_cache import load_last_article, purge_expired as purge_article_cache, save_last_article
+from newscatcher.article_export import (
     domain_to_display_name,
     is_save_to_disk_phrase,
     save_article_text_file,
     telegram_audio_filename,
 )
-from clickbaitdeflate import deflate_article
-from clickbaitdeflate_store import (
+from newscatcher.clickbaitdeflate import deflate_article
+from newscatcher.clickbaitdeflate_store import (
     add_clickbait_domain,
     load_clickbait_domains,
     remove_clickbait_domain,
 )
-from domains_store import (
+from newscatcher.domains_store import (
     add_bad_domain,
     bad_domain_refusal_message,
     host_allowed,
@@ -76,7 +76,7 @@ from domains_store import (
     save_bad_domains,
     save_domains,
 )
-from article_strip import (
+from newscatcher.article_strip import (
     SiteStripRules,
     add_html_selector,
     domain_is_watchlisted,
@@ -85,24 +85,24 @@ from article_strip import (
     set_trailing_emphasis,
     watchlist_domains,
 )
-from extract import extract_article
-from article_recover import recover_extracted_article
-from fetch import (
+from newscatcher.extract import extract_article
+from newscatcher.article_recover import recover_extracted_article
+from newscatcher.fetch import (
     FetchError,
     FetchOk,
     FetchOversizeKnown,
     FetchOversizeUnknown,
     fetch_url,
 )
-from fetch_403 import try_browser_only_fetch
-from fetch_timing_store import (
+from newscatcher.fetch_403 import try_browser_only_fetch
+from newscatcher.fetch_timing_store import (
     estimate_fetch_seconds,
     format_slow_fetch_notice,
     record_fetch_seconds,
 )
-from gui_service import deep_research
-from pronunciation_suggest import suggest_pronunciations
-from research import (
+from newscatcher.gui_service import deep_research
+from newscatcher.pronunciation_suggest import suggest_pronunciations
+from newscatcher.research import (
     RESEARCH_LENGTH_PRESETS,
     ResearchOptions,
     answer_research_followup,
@@ -110,7 +110,7 @@ from research import (
     is_research_article_url,
     split_research_display,
 )
-from nerd_stats_store import (
+from newscatcher.nerd_stats_store import (
     estimate_gen_seconds,
     format_eta_suffix,
     format_nerd_flash,
@@ -118,32 +118,32 @@ from nerd_stats_store import (
     load_nerd_stats,
     record_full_article_sample,
 )
-from tts import (
+from newscatcher.tts import (
     build_narration_text,
     is_speak_phrase,
     split_mp3_for_telegram,
     synthesize_pronunciation_sample,
     synthesize_to_mp3,
 )
-from tts_branding import build_deep_research_outro_text
-from tts_normalize import (
+from newscatcher.tts_branding import build_deep_research_outro_text
+from newscatcher.tts_normalize import (
     add_literal_replacement,
     find_literal_replacements,
     remove_literal_replacement,
 )
-from user_settings_store import (
+from newscatcher.user_settings_store import (
     UserSettings,
     format_settings_text,
     load_user_settings,
     toggle_user_setting,
 )
-from watchlist import (
+from newscatcher.watchlist import (
     CandidatePost,
     check_site,
     domain_hint_from_user_input,
     format_site_digest,
 )
-from watchlist_store import (
+from newscatcher.watchlist_store import (
     format_quiet_hours,
     is_quiet_hours,
     DEFAULT_CHECK_INTERVAL_MINUTES,
@@ -2499,7 +2499,7 @@ async def cmd_fix_403(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
-    from fallback_domains_store import record_fallback_domain
+    from newscatcher.fallback_domains_store import record_fallback_domain
 
     record_fallback_domain(domain)
     await update.message.reply_text(
@@ -6638,7 +6638,7 @@ async def _post_shutdown(app: Application) -> None:
     client: httpx.AsyncClient = app.bot_data.get("http_client")
     if client:
         await client.aclose()
-    from fetch_playwright import close_playwright
+    from newscatcher.fetch_playwright import close_playwright
 
     await close_playwright()
 

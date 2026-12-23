@@ -37,7 +37,7 @@ If you maintain a fork or publish this repo, add [Topics](https://docs.github.co
 
 ## Example Target Domains
 
-Seeded in `domains.json` as examples (replace or extend for your own outlets):
+Seeded in `config/domains.json` as examples (replace or extend for your own outlets):
 
 - `economist.com`
 - `reuters.com`
@@ -49,31 +49,18 @@ You can add/remove domains at runtime with bot commands.
 
 ## Project Structure
 
+Root entry points stay at the top level. Supporting code and editable config files live in subdirectories:
+
 - `News_bot.py` - Telegram handlers, command flow, chunking, and messaging
-- `gui_app.py` / `gui_service.py` - Desktop GUI (fetch, deep research, speak, Test & Fix)
-- `research.py` / `google_news.py` - Deep research: Google News ingest, URL decode, Ollama synthesis
-- `fetch.py` - HTTP fetching, redirects, limits, anti-SSRF checks, Playwright fallback trigger
-- `fetch_playwright.py` - Headless Chromium fetch for challenge-protected pages
-- `extract.py` - Article extraction (`trafilatura` + readability fallback)
-- `article_format.py` - Paragraph cleanup, stray `*`/`_` markers, Telegram HTML emphasis
-- `article_filters.py` - Per-site exact phrase elimination (`/eliminate_phrase`)
-- `article_strip.py` - Watchlist-gated HTML selectors + trailing italic ads (`/strip_rule`)
-- `article_strip_rules.example.json` - Example Electrek strip rules (copy to `data/article_strip_rules.json` or use `/strip_rule`)
-- `domains_store.py` - Load/save domain allowlist and host matching
-- `config.py` - Environment/config loading
-- `domains.json` - Approved domains list
-- `data/watchlist.json` - Watched blogs (created at runtime)
-- `data/eliminate_phrases.json` - Phrase filters (created at runtime)
-- `data/article_strip_rules.json` - Ad/disclaimer strip rules (created at runtime)
-- `watchlist.py` / `watchlist_store.py` - Blog watchlist: RSS/WordPress polling, DND quiet hours
-- `.env.example` - Example environment configuration
-- `article_cache.py` - Last article per user (for TTS)
-- `article_export.py` - Save-to-disk naming; Telegram audio filename and performer (site display name)
-- `tts.py` - KittenTTS + ffmpeg MP3 generation
+- `gui_app.py` - Desktop GUI (fetch, deep research, speak, Test & Fix)
+- `newscatcher/` - Fetch, extract, TTS, research, watchlist, GUI service, and other supporting modules
+- `config/` - Editable lists and prompts: `domains.json`, `domains_bad.json`, `tts_replacements.json`, ClickBaitDeflate prompt, strip-rule and briefing examples
 - `briefing/` - Overnight multi-source briefing → Google Drive
-- `docs/NewsCatcher_logo.png` - Project logo (shown above)
-- `docs/future_ideas.md` - Roadmap and design notes
+- `data/` - Runtime stores (watchlist, eliminate phrases, caches, timings)
+- `scripts/` - Helper scripts such as KittenTTS updates and `test_article_to_audio.py`
+- `docs/` - Logo and roadmap notes
 - `tests/` - Unit tests for extraction, chunking, and domain checks
+- `.env.example` - Example environment configuration
 
 ## Requirements
 
@@ -192,17 +179,17 @@ For **watchlisted** blogs only, optional strip rules (`data/article_strip_rules.
 1. Remove HTML nodes by CSS selector (e.g. Electrek affiliate disclaimer containers)
 2. Drop trailing wholly-italic paragraphs (common affiliate pitches)
 
-Configure in Telegram with `/strip_rule` (site must be on the watchlist), or copy [`article_strip_rules.example.json`](article_strip_rules.example.json) to `data/article_strip_rules.json`. Paths: `ELIMINATE_PHRASES_FILE`, `ARTICLE_STRIP_RULES_FILE` in `.env`.
+Configure in Telegram with `/strip_rule` (site must be on the watchlist), or copy [`config/article_strip_rules.example.json`](config/article_strip_rules.example.json) to `data/article_strip_rules.json`. Paths: `ELIMINATE_PHRASES_FILE`, `ARTICLE_STRIP_RULES_FILE` in `.env`.
 
 ### Test article → audio (local experiments)
 
 Run the interactive script (lists the 9 newest files in `TEST_ARTICLES_DIR`, then prompts for article and voice(s)):
 
 ```bash
-python test_article_to_audio.py
+python scripts/test_article_to_audio.py
 ```
 
-TTS options (model, speed, etc.) are at the top of [`test_article_to_audio.py`](test_article_to_audio.py). Output MP3s are named like `article_stem_Jasper.mp3` next to the `.txt`.
+TTS options (model, speed, etc.) are at the top of [`scripts/test_article_to_audio.py`](scripts/test_article_to_audio.py). Output MP3s are named like `article_stem_Jasper.mp3` next to the `.txt`.
 
 List voices only: set `LIST_VOICES_ONLY = True` in that file and run again.
 
@@ -218,9 +205,9 @@ Default model: `KittenML/kitten-tts-mini-0.8`. Voices: `Bella`, `Jasper`, `Luna`
 
 KittenTTS cannot disambiguate homographs (e.g. **Polish** the country vs. nail polish) and often pauses on dotted abbreviations like **U.S.** because its internal chunker splits on periods. News Catcher applies your rules **before** synthesis.
 
-1. Edit [`tts_replacements.json`](tts_replacements.json) in the project root (or point elsewhere with `TTS_REPLACEMENTS_FILE` in `.env`).
+1. Edit [`config/tts_replacements.json`](config/tts_replacements.json) (or point elsewhere with `TTS_REPLACEMENTS_FILE` in `.env`).
 2. Keep `TTS_NORMALIZE_ENABLED=1` (default). Set to `0` to pass article text through unchanged.
-3. Save `tts_replacements.json` — the bot reloads it automatically on the next speak (no restart needed).
+3. Save `config/tts_replacements.json` — the bot reloads it automatically on the next speak (no restart needed).
 
 **File format:**
 
@@ -252,7 +239,7 @@ from tts_normalize import normalize_for_tts
 print(normalize_for_tts("The Polish government and the U.S. envoy met."))
 ```
 
-Normalization runs on Telegram **speak**, overnight **briefing** audio, and `test_article_to_audio.py` (all use `synthesize_to_mp3` in `tts.py`).
+Normalization runs on Telegram **speak**, overnight **briefing** audio, and `scripts/test_article_to_audio.py` (all use `synthesize_to_mp3` in `newscatcher/tts.py`).
 
 **Try spellings in Telegram** (writes to `tts_replacements.json`):
 
@@ -432,7 +419,7 @@ PLAYWRIGHT_FALLBACK_DOMAINS=
 
 ## Overnight briefing (Phase 2)
 
-1. Copy `briefing.yaml.example` → `briefing.yaml` and set RSS feeds.
+1. Copy `config/briefing.yaml.example` → `briefing.yaml` and set RSS feeds.
 2. Create a Google Cloud service account with Drive API access; share your target Drive folder with the service account email.
 3. Set in `.env`: `GOOGLE_DRIVE_FOLDER_ID`, `GOOGLE_APPLICATION_CREDENTIALS`, `OLLAMA_HOST`, `OLLAMA_MODEL`.
 4. Run locally or via cron:
@@ -510,6 +497,6 @@ If a bot token is ever exposed, revoke and rotate it immediately in BotFather.
 
 Licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0).
 
-This project is intended to be forked and adapted for your own Telegram user IDs and domain list. Start from [Setup](#setup), copy `.env.example` to `.env`, and adjust `domains.json` for the news sites you read.
+This project is intended to be forked and adapted for your own Telegram user IDs and domain list. Start from [Setup](#setup), copy `.env.example` to `.env`, and adjust `config/domains.json` for the news sites you read.
 
 Issues and pull requests are welcome if you improve extraction, TTS quality, or briefing workflows for the community.

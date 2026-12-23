@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from article_recover import (
+from newscatcher.article_recover import (
     _strip_archive_comments,
     html_looks_paywalled,
     looks_like_times_teaser,
     looks_like_video_stub,
 )
-from extract import ExtractedArticle, extract_article
+from newscatcher.extract import ExtractedArticle, extract_article
 
 
 def _article(text: str, title: str | None = "Title") -> ExtractedArticle:

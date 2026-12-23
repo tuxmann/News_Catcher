@@ -6,8 +6,7 @@ import json
 import threading
 from pathlib import Path
 
-import config
-
+from . import config
 _lock = threading.Lock()
 
 

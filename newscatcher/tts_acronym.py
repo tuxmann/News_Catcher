@@ -8,11 +8,11 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-import config
-from ollama_util import resolve_ollama_model
+from . import config
+from .ollama_util import resolve_ollama_model
 
 if TYPE_CHECKING:
-    from tts_normalize import TtsReplacementRules
+    from .tts_normalize import TtsReplacementRules
 
 logger = logging.getLogger(__name__)
 

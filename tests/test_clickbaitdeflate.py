@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from clickbaitdeflate import deflate_article, load_prompt
+from newscatcher.clickbaitdeflate import deflate_article, load_prompt
 
 
 class TestLoadPrompt(unittest.TestCase):
@@ -34,8 +34,8 @@ class TestDeflateArticle(unittest.TestCase):
         )
         return path
 
-    @patch("clickbaitdeflate.httpx.Client")
-    @patch("clickbaitdeflate.resolve_ollama_model")
+    @patch("newscatcher.clickbaitdeflate.httpx.Client")
+    @patch("newscatcher.clickbaitdeflate.resolve_ollama_model")
     def test_returns_brief(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -60,8 +60,8 @@ class TestDeflateArticle(unittest.TestCase):
         self.assertIn("open-source", brief.casefold())
         self.assertIsNone(warning)
 
-    @patch("clickbaitdeflate.httpx.Client")
-    @patch("clickbaitdeflate.resolve_ollama_model")
+    @patch("newscatcher.clickbaitdeflate.httpx.Client")
+    @patch("newscatcher.clickbaitdeflate.resolve_ollama_model")
     def test_truncates_long_article(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -84,14 +84,14 @@ class TestDeflateArticle(unittest.TestCase):
         self.assertIn("…", sent_prompt)
         self.assertNotIn("x" * 200, sent_prompt)
 
-    @patch("clickbaitdeflate.resolve_ollama_model")
+    @patch("newscatcher.clickbaitdeflate.resolve_ollama_model")
     def test_empty_text_raises(self, mock_resolve) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         with self.assertRaises(ValueError):
             deflate_article(title="T", text="  ", url="https://example.com/a")
 
-    @patch("clickbaitdeflate.httpx.Client")
-    @patch("clickbaitdeflate.resolve_ollama_model")
+    @patch("newscatcher.clickbaitdeflate.httpx.Client")
+    @patch("newscatcher.clickbaitdeflate.resolve_ollama_model")
     def test_empty_ollama_response_raises(self, mock_resolve, mock_client_cls) -> None:
         mock_resolve.return_value = ("llama3.1:8b", None)
         mock_resp = MagicMock()
@@ -108,7 +108,7 @@ class TestDeflateArticle(unittest.TestCase):
                     prompt_path=self._prompt_path(tmp),
                 )
 
-    @patch("clickbaitdeflate.resolve_ollama_model")
+    @patch("newscatcher.clickbaitdeflate.resolve_ollama_model")
     def test_model_unavailable(self, mock_resolve) -> None:
         mock_resolve.return_value = (None, "Cannot reach Ollama")
         with self.assertRaises(RuntimeError) as ctx:

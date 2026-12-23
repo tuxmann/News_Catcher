@@ -13,9 +13,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-import config
-from article_cache import load_last_article, purge_expired as purge_article_cache, save_last_article
-from domains_store import (
+from . import config
+from .article_cache import load_last_article, purge_expired as purge_article_cache, save_last_article
+from .domains_store import (
     add_bad_domain,
     bad_domain_refusal_message,
     host_is_bad,
@@ -26,31 +26,31 @@ from domains_store import (
     registrable_domain_from_url,
     save_domains,
 )
-from extract import extract_article
-from article_recover import recover_extracted_article
-from fetch import (
+from .extract import extract_article
+from .article_recover import recover_extracted_article
+from .fetch import (
     FetchError,
     FetchOk,
     FetchOversizeKnown,
     FetchOversizeUnknown,
     fetch_url,
 )
-from pronunciation_suggest import suggest_pronunciations
-from research import (
+from .pronunciation_suggest import suggest_pronunciations
+from .research import (
     ResearchOptions,
     format_research_display,
     is_research_article_url,
     run_deep_research,
 )
-from fetch_timing_store import (
+from .fetch_timing_store import (
     estimate_fetch_seconds,
     format_fetch_status,
     record_fetch_seconds,
 )
-from nerd_stats_store import record_full_article_sample
-from tts import synthesize_pronunciation_sample, synthesize_to_mp3
-from tts_branding import build_deep_research_outro_text
-from tts_normalize import add_literal_replacement
+from .nerd_stats_store import record_full_article_sample
+from .tts import synthesize_pronunciation_sample, synthesize_to_mp3
+from .tts_branding import build_deep_research_outro_text
+from .tts_normalize import add_literal_replacement
 
 logger = logging.getLogger(__name__)
 
