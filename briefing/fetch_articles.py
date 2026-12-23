@@ -11,6 +11,7 @@ from briefing.ingest import FeedItem
 from briefing.synthesize import ArticleSnippet
 from domains_store import load_domains
 from extract import extract_article
+from article_recover import recover_extracted_article
 from fetch import FetchOk, fetch_url
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ async def fetch_snippets(
             continue
         try:
             article = extract_article(result.content, result.final_url)
+            article = await recover_extracted_article(
+                result.content, result.final_url, article
+            )
         except Exception as e:
             logger.warning("Extract failed %s: %s", item.url, e)
             continue

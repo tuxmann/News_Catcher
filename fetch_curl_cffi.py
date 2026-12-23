@@ -32,6 +32,7 @@ async def curl_cffi_fetch_html(
     allow_http: bool,
     impersonate: str,
     timeout_seconds: float,
+    user_agent: str | None = None,
 ) -> tuple[bytes, str, str | None] | None:
     """
     GET with Chrome TLS fingerprint. Returns (html_bytes, final_url, content_type) or None.
@@ -44,12 +45,14 @@ async def curl_cffi_fetch_html(
 
     def _sync_fetch() -> tuple[bytes, str, str | None] | None:
         try:
-            resp = curl_requests.get(
-                url,
-                impersonate=impersonate,
-                timeout=timeout_seconds,
-                allow_redirects=True,
-            )
+            kwargs = {
+                "impersonate": impersonate,
+                "timeout": timeout_seconds,
+                "allow_redirects": True,
+            }
+            if user_agent:
+                kwargs["headers"] = {"User-Agent": user_agent}
+            resp = curl_requests.get(url, **kwargs)
         except Exception as e:
             logger.warning("curl_cffi request failed for %s: %s", url, e)
             return None

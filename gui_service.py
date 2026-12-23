@@ -27,6 +27,7 @@ from domains_store import (
     save_domains,
 )
 from extract import extract_article
+from article_recover import recover_extracted_article
 from fetch import (
     FetchError,
     FetchOk,
@@ -40,6 +41,11 @@ from research import (
     format_research_display,
     is_research_article_url,
     run_deep_research,
+)
+from fetch_timing_store import (
+    estimate_fetch_seconds,
+    format_fetch_status,
+    record_fetch_seconds,
 )
 from nerd_stats_store import record_full_article_sample
 from tts import synthesize_pronunciation_sample, synthesize_to_mp3
@@ -65,98 +71,70 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MB"
 
 
+def _antibot_domain_hint_gui(domain: str) -> list[str]:
+    d = domain.lower()
+    if d in ("reuters.com",) or d.endswith(".reuters.com"):
+        return [
+            "",
+            "Reuters DataDome: headed Chrome with a persistent profile "
+            "(PLAYWRIGHT_HEADLESS=0, DISPLAY set). Retry via Chrome if needed.",
+        ]
+    if d in ("nytimes.com",) or d.endswith(".nytimes.com"):
+        return [
+            "",
+            "NYT DataDome: needs headed Chrome with a persistent profile "
+            "(PLAYWRIGHT_HEADLESS=0, DISPLAY set).",
+        ]
+    if d in ("telegraph.co.uk",) or d.endswith(".telegraph.co.uk"):
+        return [
+            "",
+            "Telegraph Akamai/TollBit: use headed Chrome (PLAYWRIGHT_HEADLESS=0); "
+            "disable VPN if still blocked.",
+        ]
+    return []
+
+
 def fetch_error_message(exc: FetchError) -> str:
     message = str(exc)
-    if message == "HTTP 401" or (exc.blocked_domain and message.startswith("HTTP 401")):
-        domain = exc.blocked_domain or "this site"
-        tried = exc.tried_strategies
+    is_401 = message == "HTTP 401" or message.startswith("HTTP 401")
+    is_antibot = (
+        is_401
+        or bool(exc.blocked_domain)
+        or message.startswith("HTTP 402")
+        or message.startswith("HTTP 403")
+    )
+    if not is_antibot:
+        return message
+
+    domain = exc.blocked_domain or "this site"
+    tried = exc.tried_strategies
+    code = "401" if is_401 else "403"
+    if message.startswith("HTTP "):
+        parts = message.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            code = parts[1]
+
+    if code == "401":
         lines = [f"HTTP 401 — {domain} blocked the request (often Reuters/DataDome)."]
-        if tried:
-            lines.append("Tried: " + ", ".join(tried) + ".")
-        else:
-            lines.append(
-                "Set ANTIBOT_FALLBACK_STATUSES=401,402,403 in .env and restart."
-            )
-        lines.extend(
-            [
-                "",
-                "Use the default browser-like USER_AGENT from .env.example.",
-                "pip install curl_cffi patchright && patchright install chromium",
-            ]
+    else:
+        lines = [
+            f"HTTP {code} — {domain} blocked plain HTTP (anti-bot / paywall probe)."
+        ]
+    if tried:
+        lines.append("Tried: " + ", ".join(tried) + ".")
+    elif code == "401":
+        lines.append(
+            "Set ANTIBOT_FALLBACK_STATUSES=401,402,403 in .env and restart."
         )
-        if domain.lower() in ("reuters.com",) or domain.lower().endswith(".reuters.com"):
-            lines.extend(
-                [
-                    "",
-                    "Reuters DataDome: use headed Chrome (PLAYWRIGHT_HEADLESS=0) under a "
-                    "desktop DISPLAY session.",
-                ]
-            )
-        if domain.lower() in ("nytimes.com",) or domain.lower().endswith(".nytimes.com"):
-            lines.extend(
-                [
-                    "",
-                    "NYT DataDome: needs headed Chrome with a persistent profile "
-                    "(PLAYWRIGHT_HEADLESS=0, DISPLAY set).",
-                ]
-            )
-        if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(
-            ".telegraph.co.uk"
-        ):
-            lines.extend(
-                [
-                    "",
-                    "Telegraph Akamai/TollBit: use headed Chrome (PLAYWRIGHT_HEADLESS=0); "
-                    "disable VPN if still blocked.",
-                ]
-            )
-        return "\n".join(lines)
-    if exc.blocked_domain or message.startswith("HTTP 402") or message.startswith("HTTP 403"):
-        domain = exc.blocked_domain or "this site"
-        tried = exc.tried_strategies
-        code = "403"
-        if message.startswith("HTTP "):
-            parts = message.split()
-            if len(parts) >= 2 and parts[1].isdigit():
-                code = parts[1]
-        lines = [f"HTTP {code} — {domain} blocked plain HTTP (anti-bot / paywall probe)."]
-        if tried:
-            lines.append("Tried: " + ", ".join(tried) + ".")
-        lines.extend(
-            [
-                "",
-                "If it keeps failing:",
-                "pip install curl_cffi patchright && patchright install chromium",
-            ]
-        )
-        if domain.lower() in ("reuters.com",) or domain.lower().endswith(".reuters.com"):
-            lines.extend(
-                [
-                    "",
-                    "Reuters DataDome: use headed Chrome (PLAYWRIGHT_HEADLESS=0) under a "
-                    "desktop DISPLAY session.",
-                ]
-            )
-        if domain.lower() in ("nytimes.com",) or domain.lower().endswith(".nytimes.com"):
-            lines.extend(
-                [
-                    "",
-                    "NYT DataDome: needs headed Chrome with a persistent profile "
-                    "(PLAYWRIGHT_HEADLESS=0, DISPLAY set).",
-                ]
-            )
-        if domain.lower() in ("telegraph.co.uk",) or domain.lower().endswith(
-            ".telegraph.co.uk"
-        ):
-            lines.extend(
-                [
-                    "",
-                    "Telegraph Akamai/TollBit: use headed Chrome (PLAYWRIGHT_HEADLESS=0); "
-                    "disable VPN if still blocked.",
-                ]
-            )
-        return "\n".join(lines)
-    return message
+    lines.extend(
+        [
+            "",
+            "Use the default browser-like USER_AGENT from .env.example.",
+            "pip install curl_cffi patchright && patchright install chromium",
+        ]
+    )
+    lines.extend(_antibot_domain_hint_gui(domain))
+    return "\n".join(lines)
 
 
 def article_context_snippet(title: str | None, text: str, word: str) -> str:
@@ -278,6 +256,7 @@ def _process_html(
 
     try:
         article = extract_article(html_bytes, final_url)
+        article = _run_async(recover_extracted_article(html_bytes, final_url, article))
     except Exception as exc:
         logger.exception("extract failed")
         return FetchArticleOutcome(kind="error", error=f"Could not extract article text: {exc}")
@@ -315,6 +294,26 @@ def _process_html(
     )
 
 
+def fetch_status_text(url: str, *, known_slow_only: bool = False) -> str:
+    """Busy-status line for a GUI fetch, including an ETA when we have one."""
+    domain = registrable_domain_from_url(url)
+    eta = estimate_fetch_seconds(config.FETCH_TIMING_FILE, domain)
+    if known_slow_only and (eta is None or eta < config.FETCH_KNOWN_SLOW_SECONDS):
+        return format_fetch_status(domain, None)
+    return format_fetch_status(domain, eta)
+
+
+def _record_gui_fetch_timing(url: str, started: float) -> None:
+    try:
+        record_fetch_seconds(
+            config.FETCH_TIMING_FILE,
+            registrable_domain_from_url(url),
+            time.perf_counter() - started,
+        )
+    except OSError:
+        logger.debug("could not record fetch timing", exc_info=True)
+
+
 def fetch_article(
     url: str,
     *,
@@ -342,76 +341,82 @@ def fetch_article(
     if ignore_bad_domain and trial_domain and is_valid_registrable_domain(trial_domain):
         extra = {trial_domain}
 
+    started = time.perf_counter()
     try:
-        result = _run_async(_fetch_with_client(url, limit, extra_allowed_domains=extra))
-    except FetchError as exc:
-        if str(exc) == "Domain is not on the approved list.":
-            reject = exc.rejected_url or url
-            domain = registrable_domain_from_url(reject)
-            if domain and is_valid_registrable_domain(domain):
-                current = load_domains(config.DOMAINS_FILE)
-                bad = load_bad_domains(config.DOMAINS_BAD_FILE)
-                if domain in bad and not ignore_bad_domain:
-                    return FetchArticleOutcome(
-                        kind="bad_domain_prompt",
-                        bad_domain_prompt=BadDomainPrompt(
-                            domain=domain,
-                            url=url,
-                            message=bad_domain_refusal_message(domain, for_bot=False),
-                        ),
-                    )
-                if domain not in current:
-                    if not config.ASK_ADD_DOMAIN:
-                        err = add_approved_domain(domain)
-                        if err:
-                            return FetchArticleOutcome(kind="error", error=err)
-                        return fetch_article(
-                            url,
-                            byte_limit=byte_limit,
-                            ignore_bad_domain=ignore_bad_domain,
-                        )
-                    return FetchArticleOutcome(
-                        kind="domain_prompt",
-                        domain_prompt=DomainPrompt(
-                            domain=domain,
-                            url=url,
-                            message=(
-                                f"The domain {domain} is not on your approved list.\n\n"
-                                "Add it so links to this site work?"
+        try:
+            result = _run_async(
+                _fetch_with_client(url, limit, extra_allowed_domains=extra)
+            )
+        except FetchError as exc:
+            if str(exc) == "Domain is not on the approved list.":
+                reject = exc.rejected_url or url
+                domain = registrable_domain_from_url(reject)
+                if domain and is_valid_registrable_domain(domain):
+                    current = load_domains(config.DOMAINS_FILE)
+                    bad = load_bad_domains(config.DOMAINS_BAD_FILE)
+                    if domain in bad and not ignore_bad_domain:
+                        return FetchArticleOutcome(
+                            kind="bad_domain_prompt",
+                            bad_domain_prompt=BadDomainPrompt(
+                                domain=domain,
+                                url=url,
+                                message=bad_domain_refusal_message(domain, for_bot=False),
                             ),
-                        ),
-                    )
-        return FetchArticleOutcome(kind="error", error=fetch_error_message(exc))
-    except (httpx.HTTPError, OSError) as exc:
-        logger.exception("fetch failed")
-        return FetchArticleOutcome(kind="error", error=f"Network error: {exc}")
+                        )
+                    if domain not in current:
+                        if not config.ASK_ADD_DOMAIN:
+                            err = add_approved_domain(domain)
+                            if err:
+                                return FetchArticleOutcome(kind="error", error=err)
+                            return fetch_article(
+                                url,
+                                byte_limit=byte_limit,
+                                ignore_bad_domain=ignore_bad_domain,
+                            )
+                        return FetchArticleOutcome(
+                            kind="domain_prompt",
+                            domain_prompt=DomainPrompt(
+                                domain=domain,
+                                url=url,
+                                message=(
+                                    f"The domain {domain} is not on your approved list.\n\n"
+                                    "Add it so links to this site work?"
+                                ),
+                            ),
+                        )
+            return FetchArticleOutcome(kind="error", error=fetch_error_message(exc))
+        except (httpx.HTTPError, OSError) as exc:
+            logger.exception("fetch failed")
+            return FetchArticleOutcome(kind="error", error=f"Network error: {exc}")
 
-    if isinstance(result, FetchOversizeKnown):
-        message = (
-            f"Response size is about {format_size(result.content_length)} "
-            f"(soft limit {format_size(result.soft_limit)}). "
-            f"Proceed up to {format_size(config.FETCH_HARD_MAX_BYTES)}?"
-        )
-        return FetchArticleOutcome(
-            kind="oversize",
-            oversize_prompt=OversizePrompt(url=result.final_url, message=message),
-        )
+        if isinstance(result, FetchOversizeKnown):
+            message = (
+                f"Response size is about {format_size(result.content_length)} "
+                f"(soft limit {format_size(result.soft_limit)}). "
+                f"Proceed up to {format_size(config.FETCH_HARD_MAX_BYTES)}?"
+            )
+            return FetchArticleOutcome(
+                kind="oversize",
+                oversize_prompt=OversizePrompt(url=result.final_url, message=message),
+            )
 
-    if isinstance(result, FetchOversizeUnknown):
-        message = (
-            f"Download exceeded soft limit ({format_size(result.soft_limit)}) "
-            f"after {format_size(result.bytes_read)} (total size unknown). "
-            f"Proceed and refetch up to {format_size(config.FETCH_HARD_MAX_BYTES)}?"
-        )
-        return FetchArticleOutcome(
-            kind="oversize",
-            oversize_prompt=OversizePrompt(url=result.final_url, message=message),
-        )
+        if isinstance(result, FetchOversizeUnknown):
+            message = (
+                f"Download exceeded soft limit ({format_size(result.soft_limit)}) "
+                f"after {format_size(result.bytes_read)} (total size unknown). "
+                f"Proceed and refetch up to {format_size(config.FETCH_HARD_MAX_BYTES)}?"
+            )
+            return FetchArticleOutcome(
+                kind="oversize",
+                oversize_prompt=OversizePrompt(url=result.final_url, message=message),
+            )
 
-    if isinstance(result, FetchOk):
-        return _process_html(result.content, result.final_url, result.content_type)
+        if isinstance(result, FetchOk):
+            return _process_html(result.content, result.final_url, result.content_type)
 
-    return FetchArticleOutcome(kind="error", error="Unexpected fetch result.")
+        return FetchArticleOutcome(kind="error", error="Unexpected fetch result.")
+    finally:
+        _record_gui_fetch_timing(url, started)
 
 
 def deep_research(

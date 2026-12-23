@@ -14,6 +14,7 @@ _lock = threading.Lock()
 class UserSettings:
     show_nerd_flash: bool = True
     show_tts_eta: bool = True
+    speak_only: bool = False
 
 
 def default_user_settings() -> UserSettings:
@@ -43,6 +44,7 @@ def _settings_from_dict(raw: object) -> UserSettings:
             raw.get("show_nerd_flash"), defaults.show_nerd_flash
         ),
         show_tts_eta=_coerce_bool(raw.get("show_tts_eta"), defaults.show_tts_eta),
+        speak_only=_coerce_bool(raw.get("speak_only"), defaults.speak_only),
     )
 
 
@@ -90,7 +92,7 @@ def save_user_settings(path: Path, user_id: int, settings: UserSettings) -> None
 
 def toggle_user_setting(path: Path, user_id: int, key: str) -> UserSettings:
     """Flip a known boolean setting. Raises ValueError for unknown keys."""
-    allowed = {"show_nerd_flash", "show_tts_eta"}
+    allowed = {"show_nerd_flash", "show_tts_eta", "speak_only"}
     if key not in allowed:
         raise ValueError(f"Unknown setting: {key}")
     with _lock:
@@ -105,9 +107,11 @@ def toggle_user_setting(path: Path, user_id: int, key: str) -> UserSettings:
 def format_settings_text(settings: UserSettings) -> str:
     flash = "ON" if settings.show_nerd_flash else "OFF"
     eta = "ON" if settings.show_tts_eta else "OFF"
+    speak = "ON" if settings.speak_only else "OFF"
     return (
         "Settings\n"
         f"Nerd flash after speak: {flash}\n"
-        f"TTS ETA on generating message: {eta}\n\n"
+        f"TTS ETA on generating message: {eta}\n"
+        f"Speak only (skip article text): {speak}\n\n"
         "Tap a button to toggle."
     )

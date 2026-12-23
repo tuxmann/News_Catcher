@@ -9,16 +9,26 @@ import config
 from fetch_403 import (
     _browser_eligible,
     _curl_cffi_eligible,
+    _is_reuters_domain,
     registrable_domain,
     try_403_fallbacks,
     try_antibot_fallbacks,
+    try_browser_only_fetch,
 )
-from fetch import FetchError
+from fetch import FetchError, FetchOk
 
 
 class TestRegistrableDomain(unittest.TestCase):
     def test_strips_www(self) -> None:
         self.assertEqual(registrable_domain("www.politico.com"), "politico.com")
+
+
+class TestIsReutersDomain(unittest.TestCase):
+    def test_matches_reuters(self) -> None:
+        self.assertTrue(_is_reuters_domain("reuters.com"))
+        self.assertTrue(_is_reuters_domain("www.reuters.com"))
+        self.assertFalse(_is_reuters_domain("nytimes.com"))
+        self.assertFalse(_is_reuters_domain(None))
 
 
 class TestFallbackEligibility(unittest.TestCase):
@@ -173,3 +183,57 @@ class TestTry403Fallbacks(unittest.IsolatedAsyncioTestCase):
                                     user_agent="test",
                                 )
         self.assertEqual(ctx.exception.blocked_domain, "politico.com")
+
+    async def test_reuters_relaunches_persistent_browser_once(self) -> None:
+        html = b"<html><body><p>Reuters body</p></body></html>"
+        fetch_mock = AsyncMock(
+            side_effect=[
+                RuntimeError("Browser still on an anti-bot / paywall block page"),
+                (html, "https://www.reuters.com/world/a", "text/html"),
+            ]
+        )
+        with patch.object(config, "AUTO_403_FALLBACKS", True):
+            with patch.object(config, "CURL_CFFI_ON_403", False):
+                with patch.object(config, "BROWSER_ON_403", True):
+                    with patch.object(config, "WORDPRESS_API_TRY_ALL", False):
+                        with patch.object(config, "WORDPRESS_API_DOMAINS", frozenset()):
+                            with patch(
+                                "fetch_403._playwright_fetch_once",
+                                new=fetch_mock,
+                            ):
+                                with patch(
+                                    "fetch_playwright.close_playwright",
+                                    new_callable=AsyncMock,
+                                ) as close_mock:
+                                    client = AsyncMock()
+                                    result = await try_antibot_fallbacks(
+                                        client,
+                                        "https://www.reuters.com/world/a",
+                                        1_000_000,
+                                        {"reuters.com"},
+                                        allow_http=False,
+                                        user_agent="test",
+                                        http_status=401,
+                                    )
+        self.assertIsInstance(result, FetchOk)
+        self.assertEqual(result.content, html)
+        self.assertEqual(fetch_mock.await_count, 2)
+        close_mock.assert_awaited()
+
+    async def test_browser_only_fetch_uses_chrome(self) -> None:
+        html = b"<html><body><p>Forced browser</p></body></html>"
+        with patch(
+            "fetch_403._playwright_fetch_with_relaunch",
+            new_callable=AsyncMock,
+            return_value=(html, "https://www.reuters.com/world/a", "text/html"),
+        ):
+            result = await try_browser_only_fetch(
+                "https://www.reuters.com/world/a",
+                1_000_000,
+                {"reuters.com"},
+                allow_http=False,
+                user_agent="test",
+                http_status=401,
+            )
+        self.assertIsInstance(result, FetchOk)
+        self.assertEqual(result.content, html)

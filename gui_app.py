@@ -378,6 +378,24 @@ class NewsCatcherGui:
         if status is not None:
             self.status_var.set(status)
 
+    def _begin_article_fetch(self, url: str, status: str | None = None) -> None:
+        """Show a fetch status immediately, then a slower-load note if it drags on."""
+        self._fetch_busy_token = object()
+        token = self._fetch_busy_token
+        initial = status or svc.fetch_status_text(url, known_slow_only=True)
+        self._set_busy(True, initial)
+
+        def _maybe_slow_note() -> None:
+            if not self._busy or getattr(self, "_fetch_busy_token", None) is not token:
+                return
+            delayed = svc.fetch_status_text(url)
+            if delayed == initial:
+                delayed = f"{initial.rstrip('.')} This is taking a little longer than usual."
+            self.status_var.set(delayed)
+
+        delay_ms = max(100, int(config.FETCH_SLOW_NOTICE_SECONDS * 1000))
+        self.root.after(delay_ms, _maybe_slow_note)
+
     def _set_article(self, text: str) -> None:
         self.article_text.configure(state=tk.NORMAL)
         self.article_text.delete("1.0", tk.END)
@@ -473,7 +491,9 @@ class NewsCatcherGui:
                         messagebox.showerror("News Catcher", err)
                         return
                     self._set_trial_domain(prompt.domain)
-                    self._set_busy(True, f"Added {prompt.domain}. Fetching…")
+                    self._begin_article_fetch(
+                        prompt.url, f"Added {prompt.domain}. Fetching…"
+                    )
 
                     def refetch_work():
                         return svc.fetch_article(prompt.url)
@@ -499,7 +519,9 @@ class NewsCatcherGui:
                     f"Temporarily override {prompt.domain} for this fetch "
                     "(does not change domains_bad.json)?",
                 ):
-                    self._set_busy(True, f"Override for {prompt.domain}. Fetching…")
+                    self._begin_article_fetch(
+                        prompt.url, f"Override for {prompt.domain}. Fetching…"
+                    )
 
                     def override_work():
                         return svc.fetch_article(prompt.url, ignore_bad_domain=True)
@@ -519,7 +541,9 @@ class NewsCatcherGui:
                 self._finish_task("Waiting for your answer…")
                 prompt = outcome.oversize_prompt
                 if messagebox.askyesno("Large download", prompt.message):
-                    self._set_busy(True, "Downloading with raised limit…")
+                    self._begin_article_fetch(
+                        prompt.url, "Downloading with raised limit…"
+                    )
 
                     def oversize_work():
                         return svc.fetch_article(
@@ -549,7 +573,7 @@ class NewsCatcherGui:
             messagebox.showerror("News Catcher", str(exc))
             self._finish_task("Fetch failed.")
 
-        self._set_busy(True, "Fetching article…")
+        self._begin_article_fetch(url)
         self._run_bg(work, on_success, on_error)
 
     def _on_research(self) -> None:

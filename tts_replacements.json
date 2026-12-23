@@ -189,6 +189,150 @@
       "to": "p-m",
       "whole_word": true,
       "ignore_case": true
+    },
+    {
+      "from": "mm.",
+      "to": "millimeter",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "MacOS",
+      "to": "mac-os",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "OpenAI",
+      "to": "Open A I",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "ZDNET",
+      "to": "Zee-Dee-Net",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "NASA",
+      "to": "Nasah",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "Lagrange",
+      "to": "Luh-gronj",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "1/4",
+      "to": "one fourth",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "100x",
+      "to": "one hundred times",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "patent",
+      "to": "patt-ennt",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "dailymail",
+      "to": "daily mail",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "G20",
+      "to": "G-Twenty",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "MS NOW",
+      "to": "MS now",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "Usatoday",
+      "to": "U-S-A, Today",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "2000s",
+      "to": "two thousands",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "DoE",
+      "to": "Department of Energy",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "GOP",
+      "to": "G-O-P",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "mph",
+      "to": "miles-per-hour",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "kph",
+      "to": "kilometers per hour",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "Ms.",
+      "to": "Miss",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "NYtimes",
+      "to": "new-york-times",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "RINO",
+      "to": "Rhino",
+      "whole_word": true,
+      "ignore_case": false
+    },
+    {
+      "from": "AZFamily",
+      "to": "A-Z Family",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "nytimes.com",
+      "to": "n-y-times dot com",
+      "whole_word": true,
+      "ignore_case": true
+    },
+    {
+      "from": "APIs",
+      "to": "A-P-eyes",
+      "whole_word": true,
+      "ignore_case": true
     }
   ],
   "regex": [

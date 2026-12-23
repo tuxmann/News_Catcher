@@ -250,8 +250,28 @@ async def fetch_url(
                     )
 
             ct = resp.headers.get("content-type")
+            raw = bytes(buf)
+            # Some publishers return HTTP 200 with a bot-check interstitial.
+            # Treat that like 403 so curl_cffi / Chrome fallbacks still run.
+            ctype = (ct or "").lower()
+            if (not ctype or "html" in ctype or "xml" in ctype) and raw:
+                from fetch_challenge import looks_like_challenge_page
+
+                html_text = raw.decode("utf-8", errors="replace")
+                if looks_like_challenge_page(html_text):
+                    from fetch_403 import try_antibot_fallbacks
+
+                    return await try_antibot_fallbacks(
+                        client,
+                        str(resp.url) or url,
+                        byte_limit,
+                        allowed_domains,
+                        allow_http=allow_http,
+                        user_agent=user_agent,
+                        http_status=403,
+                    )
             return FetchOk(
-                content=bytes(buf),
+                content=raw,
                 final_url=str(resp.url),
                 content_type=ct,
             )

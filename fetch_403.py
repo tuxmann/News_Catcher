@@ -94,6 +94,133 @@ def _ok_from_bytes(
     return FetchOk(content=raw, final_url=final_url, content_type=content_type)
 
 
+def _is_reuters_domain(domain: str | None) -> bool:
+    if not domain:
+        return False
+    d = domain.lower()
+    return d == "reuters.com" or d.endswith(".reuters.com")
+
+
+async def _playwright_fetch_once(
+    url: str,
+    allowed_domains: set[str],
+    *,
+    allow_http: bool,
+    user_agent: str,
+) -> tuple[bytes, str, str | None]:
+    from fetch_playwright import playwright_fetch_html
+
+    return await playwright_fetch_html(
+        url,
+        allowed_domains,
+        allow_http=allow_http,
+        user_agent=user_agent,
+        timeout_ms=config.PLAYWRIGHT_TIMEOUT_MS,
+    )
+
+
+async def _playwright_fetch_with_relaunch(
+    url: str,
+    allowed_domains: set[str],
+    *,
+    allow_http: bool,
+    user_agent: str,
+    domain: str | None,
+    tried: list[str],
+) -> tuple[bytes, str, str | None]:
+    """
+    Fetch via Chromium. For Reuters/DataDome, one persistent-profile relaunch
+    after failure often clears a wedged challenge session.
+    """
+    from fetch_playwright import close_playwright
+
+    try:
+        return await _playwright_fetch_once(
+            url,
+            allowed_domains,
+            allow_http=allow_http,
+            user_agent=user_agent,
+        )
+    except Exception as first:
+        if not _is_reuters_domain(domain):
+            raise
+        logger.info(
+            "Reuters browser fetch failed (%s); relaunching persistent profile once",
+            first,
+        )
+        tried.append("browser relaunch (persistent profile)")
+        await close_playwright()
+        return await _playwright_fetch_once(
+            url,
+            allowed_domains,
+            allow_http=allow_http,
+            user_agent=user_agent,
+        )
+
+
+async def try_browser_only_fetch(
+    url: str,
+    byte_limit: int,
+    allowed_domains: set[str],
+    *,
+    allow_http: bool,
+    user_agent: str,
+    http_status: int = 401,
+) -> FetchOk | FetchOversizeKnown:
+    """
+    Force Chromium (persistent profile) only — used by Telegram Retry via Chrome.
+    Raises FetchError if the browser path fails.
+    """
+    hostname = urlparse(url).hostname
+    domain = registrable_domain(hostname)
+    tried: list[str] = ["browser only (patchright)"]
+
+    if domain:
+        record_fallback_domain(domain)
+
+    try:
+        from fetch_playwright import playwright_fetch_html  # noqa: F401
+    except ImportError as e:
+        raise FetchError(
+            f"HTTP {http_status} — site blocked plain HTTP. Install bypass tools:\n"
+            "pip install curl_cffi patchright && patchright install chromium",
+            blocked_domain=domain,
+            blocked_url=url,
+            tried_strategies=tried,
+        ) from e
+
+    try:
+        raw, final_url, ct = await _playwright_fetch_with_relaunch(
+            url,
+            allowed_domains,
+            allow_http=allow_http,
+            user_agent=user_agent,
+            domain=domain,
+            tried=tried,
+        )
+        logger.info("Browser-only fetch ok: %s", url)
+        return _ok_from_bytes(raw, final_url, ct, byte_limit)
+    except RuntimeError as e:
+        tried.append(f"browser failed ({e})")
+        raise FetchError(
+            f"HTTP {http_status}",
+            blocked_domain=domain,
+            blocked_url=url,
+            tried_strategies=tried,
+        ) from e
+    except Exception as e:
+        from fetch_playwright import close_playwright
+
+        await close_playwright()
+        tried.append(f"browser failed ({e})")
+        raise FetchError(
+            f"HTTP {http_status}",
+            blocked_domain=domain,
+            blocked_url=url,
+            tried_strategies=tried,
+        ) from e
+
+
 async def try_antibot_fallbacks(
     client: httpx.AsyncClient,
     url: str,
@@ -147,7 +274,7 @@ async def try_antibot_fallbacks(
     if _browser_eligible(hostname):
         tried.append("browser (patchright)")
         try:
-            from fetch_playwright import playwright_fetch_html
+            from fetch_playwright import playwright_fetch_html  # noqa: F401
         except ImportError as e:
             raise FetchError(
                 f"HTTP {http_status} — site blocked plain HTTP. Install bypass tools:\n"
@@ -157,12 +284,13 @@ async def try_antibot_fallbacks(
                 tried_strategies=tried,
             ) from e
         try:
-            raw, final_url, ct = await playwright_fetch_html(
+            raw, final_url, ct = await _playwright_fetch_with_relaunch(
                 url,
                 allowed_domains,
                 allow_http=allow_http,
                 user_agent=user_agent,
-                timeout_ms=config.PLAYWRIGHT_TIMEOUT_MS,
+                domain=domain,
+                tried=tried,
             )
             logger.info("HTTP %s bypass via browser: %s", http_status, url)
             return _ok_from_bytes(raw, final_url, ct, byte_limit)

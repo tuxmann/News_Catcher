@@ -145,6 +145,8 @@ The bot will:
 4. Return text in Telegram-safe chunks
 5. Send extracted article images with captions
 
+The Times (`thetimes.com`) often returns only the headline and standfirst behind a paywall; the bot recovers the full article body when that happens. Some sites (for example Washington Post) take longer because of anti-bot checks or archive recovery. If a fetch is still running after a couple of seconds, the bot replies that it is getting the article and includes an estimate from previous request-to-finish times for that site. Fast sites stay quiet.
+
 Each chunk starts with:
 
 ```text
@@ -159,7 +161,9 @@ Each chunk starts with:
 
 ### After each article
 
-The bot shows inline buttons: **Speak to me**, **Save to disk**, and **Eliminate phrase**. You can tap Speak/Save or type `newscatcher, speak to me` / `newscatcher, save to disk`.
+The bot shows inline buttons in two columns: **Speak to me**, **Save to disk**, **Eliminate phrase**, and **Something wrong?** when that menu is available. You can tap Speak/Save or type `newscatcher, speak to me` / `newscatcher, save to disk`.
+
+**`/settings`** can turn **Speak only** on: after a successful fetch the bot sends the title/header, skips the article body and images, and starts TTS automatically. While audio is generating, **Speak to me** is replaced with **Read article** so you can open the skipped text without waiting for the MP3. After the audio arrives, tap **Read article** again if you still need the text. Toggle Speak only off to get the full text with the article.
 
 **Eliminate phrase** asks for the exact promo/boilerplate string to strip from that site on future fetches (same store as `/eliminate_phrase`). The website is taken from the article you just read.
 
@@ -271,7 +275,7 @@ With one word, Ollama suggests spellings. You get a short audio clip per spellin
 
 After a full **article** speak, tap **Fix a word** or send `/fixaword`.
 
-To come back to an article later, tap **Add article to Fix a Word list** under the audio. The article text and audio are copied into the `FixAWord/` folder (override with `FIXAWORD_DIR`), one subfolder per article. Send `/fixaword_list` to see them; tap one to get the article back as text messages (same as when first fetched) followed by the audio, then **Fix a word**, **Regenerate audio**, or **Remove**. Saving the same URL again replaces the stored copy.
+To come back to an article later, tap **Add article to Fix a Word list** under the audio. The article text and audio are copied into the `FixAWord/` folder (override with `FIXAWORD_DIR`), one subfolder per article. Send `/fixaword_list` to see them; tap **Open** for article text + audio, or **Remove…** at the bottom to pick articles to delete. After opening, you can still **Fix a word**, **Regenerate audio**, or **Remove**. Saving the same URL again replaces the stored copy.
 
 Article **speak** runs in the background — you can fetch the next URL while audio is generating.
 
@@ -352,7 +356,7 @@ Many commands work **conversationally**: send the command alone and the bot asks
 | `/find_pronunciation` | Asks search term | `/find_pronunciation <word>` |
 | `/delete_pronunciation` | Asks rule to delete | `/delete_pronunciation <from>` |
 | `/fixaword` | Fix-a-word on last audio | — |
-| `/fixaword_list` | Saved Fix-a-Word articles; tap one to get article + audio | — |
+| `/fixaword_list` | Saved Fix-a-Word articles; Open one, or Remove… to pick deletions | — |
 | `/list_workarounds` | Sites flagged "Find Workarounds" | — |
 | `/eliminate_phrase` | Website → phrase to strip (also: **Eliminate phrase** after an article) | — |
 | `/strip_rule` | Watched site → italic and/or CSS selectors | — |
@@ -417,6 +421,7 @@ Config:
 - `PLAYWRIGHT_CHANNEL` (optional; defaults to `chrome` when `google-chrome` is installed)
 - `PLAYWRIGHT_HEADLESS` (optional; default headed when `DISPLAY` is set — needed for Telegraph/Akamai and many DataDome pages)
 - `PLAYWRIGHT_CDP_URL` (optional) — attach to Chrome remote debugging; usually unnecessary with headed Chrome
+- `PLAYWRIGHT_IMPORT_CHROME_COOKIES` (default: `1`) — copy allowlisted cookies from desktop Chrome so pages you can already read while signed in (for example Washington Post) are available to the bot browser
 - `CURL_CFFI_IMPERSONATE` (default: `chrome131`)
 
 To disable fallback, set:
@@ -470,7 +475,10 @@ Reuters uses **DataDome**; a 401 often means anti-bot, not a bad user-agent alon
 - Use a browser-like `USER_AGENT` from `.env.example` (do not append a bot name)
 - Install bypass tools: `pip install curl_cffi patchright && patchright install chromium`
 - Send the URL again — bypass runs automatically after 401
-- Prefer **headed** Chrome: leave `PLAYWRIGHT_HEADLESS` unset (or `0`) and run the bot under a desktop session with `DISPLAY` set. Headless is often blocked; headed system Chrome usually works unattended.
+- Prefer **headed** Chrome with a **persistent profile** (`PLAYWRIGHT_USER_DATA_DIR`, default `data/playwright_profile`): leave `PLAYWRIGHT_HEADLESS` unset (or `0`) under a desktop `DISPLAY`
+- Stay signed in to paywalled sites in desktop Chrome; the bot copies allowlisted cookies from that profile when `PLAYWRIGHT_IMPORT_CHROME_COOKIES=1`
+- If the live page is still a paywall teaser, the bot tries a public `archive.ph` snapshot and keeps the longer extract. Video pages with only a short caption are matched to a companion written story when search finds one.
+- If it still fails, tap **Retry via Chrome** on the error message (browser-only refetch from Telegram). That button is `abr:chrome` so it is not treated as a `/research` callback.
 
 Reuters may still block some server/datacenter IPs; residential connections work more often.
 

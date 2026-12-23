@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -84,12 +86,19 @@ from article_strip import (
     watchlist_domains,
 )
 from extract import extract_article
+from article_recover import recover_extracted_article
 from fetch import (
     FetchError,
     FetchOk,
     FetchOversizeKnown,
     FetchOversizeUnknown,
     fetch_url,
+)
+from fetch_403 import try_browser_only_fetch
+from fetch_timing_store import (
+    estimate_fetch_seconds,
+    format_slow_fetch_notice,
+    record_fetch_seconds,
 )
 from gui_service import deep_research
 from pronunciation_suggest import suggest_pronunciations
@@ -155,9 +164,9 @@ def _antibot_domain_hint(domain: str) -> list[str]:
     if d in ("reuters.com",) or d.endswith(".reuters.com"):
         return [
             "",
-            "Reuters uses DataDome. The bot auto-launches headed Chrome when a display "
-            "is available (PLAYWRIGHT_HEADLESS=0). Ensure google-chrome is installed "
-            "and the bot runs under a desktop session (DISPLAY set).",
+            "Reuters uses DataDome. Bypass uses headed Chrome with a persistent profile "
+            "(PLAYWRIGHT_HEADLESS=0, DISPLAY set). If it still fails, tap "
+            "Retry via Chrome on this message.",
         ]
     if d in ("nytimes.com",) or d.endswith(".nytimes.com"):
         return [
@@ -178,63 +187,54 @@ def _antibot_domain_hint(domain: str) -> list[str]:
 
 def _fetch_error_reply(exc: FetchError) -> str:
     s = str(exc)
-    if s == "HTTP 401":
-        return (
-            "HTTP 401 — the server refused the request (common with anti-bot, e.g. Reuters). "
-            "Use the default browser-like USER_AGENT from .env.example (remove a short bot-only UA) "
-            "and restart the bot."
-        )
-    if s == "HTTP 401" or (exc.blocked_domain and s.startswith("HTTP 401")):
-        domain = exc.blocked_domain or "this site"
-        tried = exc.tried_strategies
+    is_401 = s == "HTTP 401" or s.startswith("HTTP 401")
+    is_antibot = (
+        is_401
+        or bool(exc.blocked_domain)
+        or s.startswith("HTTP 402")
+        or s.startswith("HTTP 403")
+    )
+    if not is_antibot:
+        return s
+
+    domain = exc.blocked_domain or "this site"
+    tried = exc.tried_strategies
+    code = "401" if is_401 else "403"
+    if s.startswith("HTTP "):
+        parts = s.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            code = parts[1]
+
+    if code == "401":
         lines = [
             f"HTTP 401 — {domain} blocked the request (often Reuters/DataDome).",
         ]
-        if tried:
-            lines.append("Tried: " + ", ".join(tried) + ".")
-        else:
-            lines.append(
-                "Bypass not run yet — set ANTIBOT_FALLBACK_STATUSES=401,402,403 in .env "
-                "and restart the bot."
-            )
-        lines.extend(
-            [
-                "",
-                "Checks:",
-                "• USER_AGENT in .env must be a full Chrome string (see .env.example)",
-                "• pip install curl_cffi patchright && patchright install chromium",
-                "• Send the URL again (bypass runs automatically when 401 is enabled)",
-            ]
-        )
-        lines.extend(_antibot_domain_hint(domain))
-        return "\n".join(lines)
-    if exc.blocked_domain or s.startswith("HTTP 402") or s.startswith("HTTP 403"):
-        domain = exc.blocked_domain or "this site"
-        tried = exc.tried_strategies
-        code = "403"
-        if s.startswith("HTTP "):
-            parts = s.split()
-            if len(parts) >= 2 and parts[1].isdigit():
-                code = parts[1]
+    else:
         lines = [
             f"HTTP {code} — {domain} blocked plain HTTP (anti-bot / paywall probe).",
         ]
-        if tried:
-            lines.append("Tried: " + ", ".join(tried) + ".")
-        lines.extend(
-            [
-                "",
-                "Send the article URL again (bypass runs automatically), or:",
-                f"/fix_403 {domain}",
-                "  — record the domain and retry the last blocked URL",
-                "",
-                "If it keeps failing:",
-                "pip install curl_cffi patchright && patchright install chromium",
-            ]
+    if tried:
+        lines.append("Tried: " + ", ".join(tried) + ".")
+    elif code == "401":
+        lines.append(
+            "Bypass not run yet — set ANTIBOT_FALLBACK_STATUSES=401,402,403 in .env "
+            "and restart the bot."
         )
-        lines.extend(_antibot_domain_hint(domain))
-        return "\n".join(lines)
-    return s
+    lines.extend(
+        [
+            "",
+            "Send the article URL again (bypass runs automatically), tap "
+            "Retry via Chrome, or:",
+            f"/fix_403 {domain}",
+            "  — record the domain and retry the last blocked URL",
+            "",
+            "If it keeps failing:",
+            "• USER_AGENT in .env must be a full Chrome string (see .env.example)",
+            "• pip install curl_cffi patchright && patchright install chromium",
+        ]
+    )
+    lines.extend(_antibot_domain_hint(domain))
+    return "\n".join(lines)
 
 
 logging.basicConfig(
@@ -335,6 +335,8 @@ PENDING_COMMAND: dict[int, "PendingCommand"] = {}
 PENDING_RESEARCH_CHAT: dict[int, "PendingResearchChat"] = {}
 PENDING_SOMETHING_WRONG: dict[str, "PendingSomethingWrong"] = {}
 PENDING_FIXAWORD_ADD: dict[str, "PendingFixAWordAdd"] = {}
+# Last article-action keyboard per user: (chat_id, message_id, markup)
+LAST_ARTICLE_ACTION_MSG: dict[int, tuple[int, int, InlineKeyboardMarkup]] = {}
 
 _COMMAND_PENDING_TTL = 30 * 60
 _RESEARCH_CHAT_TTL = 24 * 3600
@@ -342,14 +344,17 @@ _RESEARCH_CHAT_TTL = 24 * 3600
 # Inline actions after an article is delivered (callback_data must be <= 64 bytes).
 _CALLBACK_SPEAK = "a:speak"
 _CALLBACK_SAVE = "a:save"
+_CALLBACK_READ = "a:read"
 _CALLBACK_ELIMINATE = "a:elim"
 _CALLBACK_WORD_FIX = "a:wordfix"
 _CALLBACK_WORD_FIX_RETRY = "wf:retry"
 _CALLBACK_WORD_FIX_FEEDBACK = "wf:feedback"
 _CALLBACK_WORD_FIX_CUSTOM = "wf:custom"
 _CALLBACK_SPEAK_PHRASE = "s:phrase"
+_CALLBACK_RETRY_CHROME = "abr:chrome"
 # "Something wrong?" menu: sw (open), swb (bad domain), swf (workarounds), swx (back).
-# Fix-a-Word list: fwa (add), fwg (get), fwf (fix), fwr (regenerate), fwd (delete).
+# Fix-a-Word list: fwa (add), fwg (get), fwf (fix), fwr (regenerate),
+# fwm (remove menu), fwb (back to list), fwd (delete one).
 
 WORD_FIX_HELP = (
     "How fix-a-word works:\n"
@@ -529,58 +534,249 @@ def _allowed_user(user_id: int) -> bool:
     return user_id in config.ALLOWED_TELEGRAM_USER_IDS
 
 
+def _two_column_rows(
+    buttons: list[InlineKeyboardButton],
+) -> list[list[InlineKeyboardButton]]:
+    """Pack short inline buttons into rows of two."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(buttons), 2):
+        rows.append(buttons[i : i + 2])
+    return rows
+
+
+def _read_article_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("Read article", callback_data=_CALLBACK_READ)
+
+
+def _read_article_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[_read_article_button()]])
+
+
+def _flatten_keyboard_buttons(
+    markup: InlineKeyboardMarkup | None,
+) -> list[InlineKeyboardButton]:
+    if markup is None:
+        return []
+    return [button for row in markup.inline_keyboard for button in row]
+
+
+def _is_article_actions_markup(markup: InlineKeyboardMarkup | None) -> bool:
+    datas = {
+        button.callback_data for button in _flatten_keyboard_buttons(markup)
+    }
+    return bool(
+        datas
+        & {
+            _CALLBACK_SPEAK,
+            _CALLBACK_SAVE,
+            _CALLBACK_ELIMINATE,
+            _CALLBACK_READ,
+        }
+    )
+
+
+def _keyboard_with_read_instead_of_speak(
+    markup: InlineKeyboardMarkup | None,
+) -> InlineKeyboardMarkup:
+    """Replace Speak to me with Read article, keeping the other action buttons."""
+    buttons: list[InlineKeyboardButton] = []
+    saw_read = False
+    for button in _flatten_keyboard_buttons(markup):
+        if button.callback_data == _CALLBACK_SPEAK:
+            if not saw_read:
+                buttons.append(_read_article_button())
+                saw_read = True
+            continue
+        if button.callback_data == _CALLBACK_READ:
+            saw_read = True
+        buttons.append(button)
+    if not saw_read:
+        buttons.insert(0, _read_article_button())
+    return InlineKeyboardMarkup(_two_column_rows(buttons))
+
+
+def _keyboard_with_speak_instead_of_read(
+    markup: InlineKeyboardMarkup | None,
+) -> InlineKeyboardMarkup:
+    """Restore Speak to me after a failed speak, unless Speak only hid it."""
+    buttons: list[InlineKeyboardButton] = []
+    saw_speak = False
+    for button in _flatten_keyboard_buttons(markup):
+        if button.callback_data == _CALLBACK_READ:
+            if not saw_speak:
+                buttons.append(
+                    InlineKeyboardButton("Speak to me", callback_data=_CALLBACK_SPEAK)
+                )
+                saw_speak = True
+            continue
+        if button.callback_data == _CALLBACK_SPEAK:
+            saw_speak = True
+        buttons.append(button)
+    if not saw_speak:
+        buttons.insert(
+            0, InlineKeyboardButton("Speak to me", callback_data=_CALLBACK_SPEAK)
+        )
+    return InlineKeyboardMarkup(_two_column_rows(buttons))
+
+
+def _remember_article_action_message(user_id: int, message: Message) -> None:
+    markup = message.reply_markup
+    if markup is None:
+        LAST_ARTICLE_ACTION_MSG.pop(user_id, None)
+        return
+    LAST_ARTICLE_ACTION_MSG[user_id] = (message.chat_id, message.message_id, markup)
+
+
+def _swap_pending_article_back_markups(user_id: int, *, generating: bool) -> None:
+    speak_only = load_user_settings(config.USER_SETTINGS_FILE, user_id).speak_only
+    for pending in PENDING_SOMETHING_WRONG.values():
+        if pending.user_id != user_id:
+            continue
+        if generating or speak_only:
+            pending.back_markup = _keyboard_with_read_instead_of_speak(
+                pending.back_markup
+            )
+        else:
+            pending.back_markup = _keyboard_with_speak_instead_of_read(
+                pending.back_markup
+            )
+
+
+async def _edit_article_action_markup(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    chat_id: int,
+    message_id: int,
+    markup: InlineKeyboardMarkup,
+) -> None:
+    try:
+        await context.bot.edit_message_reply_markup(
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=markup,
+        )
+    except TelegramError:
+        pass
+
+
+async def _set_article_actions_generating(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    generating: bool,
+) -> None:
+    """Swap Speak to me ↔ Read article on the latest article keyboard."""
+    if not update.effective_user:
+        return
+    user_id = update.effective_user.id
+    speak_only = load_user_settings(config.USER_SETTINGS_FILE, user_id).speak_only
+    _swap_pending_article_back_markups(user_id, generating=generating)
+
+    targets: list[tuple[int, int, InlineKeyboardMarkup | None]] = []
+    query = update.callback_query
+    if (
+        query
+        and query.message
+        and _is_article_actions_markup(query.message.reply_markup)
+    ):
+        targets.append(
+            (
+                query.message.chat_id,
+                query.message.message_id,
+                query.message.reply_markup,
+            )
+        )
+    stored = LAST_ARTICLE_ACTION_MSG.get(user_id)
+    if stored is not None:
+        chat_id, message_id, stored_markup = stored
+        if not any(item[0] == chat_id and item[1] == message_id for item in targets):
+            targets.append((chat_id, message_id, stored_markup))
+
+    latest_markup: InlineKeyboardMarkup | None = None
+    latest_ids: tuple[int, int] | None = None
+    for chat_id, message_id, current in targets:
+        if generating or speak_only:
+            markup = _keyboard_with_read_instead_of_speak(current)
+        else:
+            markup = _keyboard_with_speak_instead_of_read(current)
+        await _edit_article_action_markup(
+            context,
+            chat_id=chat_id,
+            message_id=message_id,
+            markup=markup,
+        )
+        latest_markup = markup
+        latest_ids = (chat_id, message_id)
+    if latest_ids is not None and latest_markup is not None:
+        LAST_ARTICLE_ACTION_MSG[user_id] = (
+            latest_ids[0],
+            latest_ids[1],
+            latest_markup,
+        )
+
+
 def _article_actions_keyboard(
     *,
     block_token: str | None = None,
     wrong_token: str | None = None,
+    speak_only: bool = False,
+    generating: bool = False,
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = [
+    buttons: list[InlineKeyboardButton] = []
+    if speak_only or generating:
+        buttons.append(_read_article_button())
+    else:
+        buttons.append(
+            InlineKeyboardButton("Speak to me", callback_data=_CALLBACK_SPEAK)
+        )
+    buttons.extend(
         [
-            InlineKeyboardButton("Speak to me", callback_data=_CALLBACK_SPEAK),
             InlineKeyboardButton("Save to disk", callback_data=_CALLBACK_SAVE),
-        ],
-        [
             InlineKeyboardButton(
                 "Eliminate phrase", callback_data=_CALLBACK_ELIMINATE
             ),
-        ],
-    ]
+        ]
+    )
     if block_token:
-        rows.append(
-            [InlineKeyboardButton("Block website", callback_data=f"b:{block_token}")]
+        buttons.append(
+            InlineKeyboardButton("Block website", callback_data=f"b:{block_token}")
         )
     if wrong_token:
-        rows.append(
-            [InlineKeyboardButton("Something wrong?", callback_data=f"sw:{wrong_token}")]
+        buttons.append(
+            InlineKeyboardButton("Something wrong?", callback_data=f"sw:{wrong_token}")
         )
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup(_two_column_rows(buttons))
 
 
 def _something_wrong_menu_keyboard(token: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("Add to bad domains", callback_data=f"swb:{token}")],
+        _two_column_rows(
             [
                 InlineKeyboardButton(
+                    "Add to bad domains", callback_data=f"swb:{token}"
+                ),
+                InlineKeyboardButton(
                     "Add to Find Workarounds List", callback_data=f"swf:{token}"
-                )
-            ],
-            [InlineKeyboardButton("Back", callback_data=f"swx:{token}")],
-        ]
+                ),
+                InlineKeyboardButton("Back", callback_data=f"swx:{token}"),
+            ]
+        )
     )
 
 
 def _word_fix_followup_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [
+        _two_column_rows(
             [
                 InlineKeyboardButton("Retry", callback_data=_CALLBACK_WORD_FIX_RETRY),
-                InlineKeyboardButton("Send feedback", callback_data=_CALLBACK_WORD_FIX_FEEDBACK),
-            ],
-            [
-                InlineKeyboardButton("My spelling", callback_data=_CALLBACK_WORD_FIX_CUSTOM),
-            ],
-        ]
+                InlineKeyboardButton(
+                    "Send feedback", callback_data=_CALLBACK_WORD_FIX_FEEDBACK
+                ),
+                InlineKeyboardButton(
+                    "My spelling", callback_data=_CALLBACK_WORD_FIX_CUSTOM
+                ),
+            ]
+        )
     )
 
 
@@ -613,34 +809,39 @@ async def _send_word_fix_followup(
     )
 
 
-def _after_audio_keyboard(fixaword_token: str | None = None) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton("Fix a word", callback_data=_CALLBACK_WORD_FIX)]]
-    if fixaword_token:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "Add article to Fix a Word list",
-                    callback_data=f"fwa:{fixaword_token}",
-                )
-            ]
+def _after_audio_keyboard(
+    fixaword_token: str | None = None,
+    *,
+    include_read_article: bool = False,
+) -> InlineKeyboardMarkup:
+    buttons: list[InlineKeyboardButton] = []
+    if include_read_article:
+        buttons.append(
+            InlineKeyboardButton("Read article", callback_data=_CALLBACK_READ)
         )
-    return InlineKeyboardMarkup(rows)
+    buttons.append(InlineKeyboardButton("Fix a word", callback_data=_CALLBACK_WORD_FIX))
+    if fixaword_token:
+        buttons.append(
+            InlineKeyboardButton(
+                "Add article to Fix a Word list",
+                callback_data=f"fwa:{fixaword_token}",
+            )
+        )
+    return InlineKeyboardMarkup(_two_column_rows(buttons))
 
 
 def _settings_keyboard(settings: UserSettings) -> InlineKeyboardMarkup:
-    flash_label = (
-        "Nerd flash: ON → OFF"
-        if settings.show_nerd_flash
-        else "Nerd flash: OFF → ON"
-    )
-    eta_label = (
-        "TTS ETA: ON → OFF" if settings.show_tts_eta else "TTS ETA: OFF → ON"
-    )
+    flash = "ON" if settings.show_nerd_flash else "OFF"
+    eta = "ON" if settings.show_tts_eta else "OFF"
+    speak = "ON" if settings.speak_only else "OFF"
     return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton(flash_label, callback_data="ns:flash")],
-            [InlineKeyboardButton(eta_label, callback_data="ns:eta")],
-        ]
+        _two_column_rows(
+            [
+                InlineKeyboardButton(f"Nerd flash: {flash}", callback_data="ns:flash"),
+                InlineKeyboardButton(f"TTS ETA: {eta}", callback_data="ns:eta"),
+                InlineKeyboardButton(f"Speak only: {speak}", callback_data="ns:speak"),
+            ]
+        )
     )
 
 
@@ -1142,30 +1343,27 @@ def _research_article_count_keyboard() -> InlineKeyboardMarkup:
 
 
 def _research_length_keyboard() -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    for key, (label, _) in RESEARCH_LENGTH_PRESETS.items():
-        rows.append([InlineKeyboardButton(label, callback_data=f"rl:{key}")])
-    return InlineKeyboardMarkup(rows)
+    buttons = [
+        InlineKeyboardButton(label, callback_data=f"rl:{key}")
+        for key, (label, _) in RESEARCH_LENGTH_PRESETS.items()
+    ]
+    return InlineKeyboardMarkup(_two_column_rows(buttons))
 
 
 def _watch_interval_keyboard(*, prefix: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [
+        _two_column_rows(
             [
                 InlineKeyboardButton("15 min", callback_data=f"{prefix}:15"),
                 InlineKeyboardButton("30 min", callback_data=f"{prefix}:30"),
-            ],
-            [
                 InlineKeyboardButton("60 min", callback_data=f"{prefix}:60"),
                 InlineKeyboardButton("120 min", callback_data=f"{prefix}:120"),
-            ],
-            [
                 InlineKeyboardButton(
                     f"Default ({_watch_interval_default()} min)",
                     callback_data=f"{prefix}:default",
-                )
-            ],
-        ]
+                ),
+            ]
+        )
     )
 
 
@@ -1410,11 +1608,18 @@ def _pending_something_wrong_put(
     url: str,
     *,
     block_token: str | None = None,
+    speak_only: bool = False,
+    generating: bool = False,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Register a URL for the "Something wrong?" menu; return (token, article keyboard)."""
     token = secrets.token_hex(8)
     # The back button restores whichever keyboard the button was shown on.
-    kb = _article_actions_keyboard(block_token=block_token, wrong_token=token)
+    kb = _article_actions_keyboard(
+        block_token=block_token,
+        wrong_token=token,
+        speak_only=speak_only,
+        generating=generating,
+    )
     PENDING_SOMETHING_WRONG[token] = PendingSomethingWrong(
         user_id=user_id,
         url=url,
@@ -1426,10 +1631,17 @@ def _pending_something_wrong_put(
 
 
 def _something_wrong_only_keyboard(user_id: int, url: str) -> InlineKeyboardMarkup:
-    """Keyboard with just "Something wrong?", for error replies."""
+    """Keyboard for fetch error replies: Retry via Chrome + Something wrong?"""
     token = secrets.token_hex(8)
     kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Something wrong?", callback_data=f"sw:{token}")]]
+        _two_column_rows(
+            [
+                InlineKeyboardButton(
+                    "Retry via Chrome", callback_data=_CALLBACK_RETRY_CHROME
+                ),
+                InlineKeyboardButton("Something wrong?", callback_data=f"sw:{token}"),
+            ]
+        )
     )
     PENDING_SOMETHING_WRONG[token] = PendingSomethingWrong(
         user_id=user_id,
@@ -1445,6 +1657,78 @@ def _error_markup(update: Update, url: str) -> InlineKeyboardMarkup | None:
     if not update.effective_user or not url:
         return None
     return _something_wrong_only_keyboard(update.effective_user.id, url)
+
+
+def _load_last_blocked_disk(user_id: int) -> dict[str, str | None]:
+    path = config.LAST_BLOCKED_FILE
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    users = data.get("users", data) if isinstance(data, dict) else {}
+    if not isinstance(users, dict):
+        return {}
+    entry = users.get(str(user_id))
+    return entry if isinstance(entry, dict) else {}
+
+
+def _save_last_blocked_disk(user_id: int, url: str, domain: str | None) -> None:
+    path = config.LAST_BLOCKED_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict = {"users": {}}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("users"), dict):
+                payload = raw
+        except (OSError, json.JSONDecodeError):
+            payload = {"users": {}}
+    payload.setdefault("users", {})[str(user_id)] = {
+        "url": url,
+        "domain": domain,
+    }
+    path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _remember_last_blocked(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    url: str,
+    domain: str | None,
+    user_id: int | None = None,
+) -> None:
+    """Store last antibot-blocked URL for /fix_403 and Retry via Chrome."""
+    d = domain or registrable_domain_from_url(url)
+    context.user_data["last_403"] = {
+        "url": url,
+        "domain": d,
+    }
+    if user_id is not None:
+        try:
+            _save_last_blocked_disk(user_id, url, d)
+        except OSError:
+            logger.debug("could not persist last blocked URL", exc_info=True)
+
+
+def _recall_last_blocked(
+    context: ContextTypes.DEFAULT_TYPE, user_id: int
+) -> dict:
+    pending = context.user_data.get("last_403") or {}
+    if pending.get("url"):
+        return pending
+    disk = _load_last_blocked_disk(user_id)
+    if disk.get("url"):
+        context.user_data["last_403"] = {
+            "url": disk.get("url"),
+            "domain": disk.get("domain"),
+        }
+        return context.user_data["last_403"]
+    return {}
 
 
 async def _offer_mark_domain_bad(
@@ -1493,6 +1777,7 @@ async def _process_fetched_html(
         )
     try:
         article = extract_article(html_bytes, final_url)
+        article = await recover_extracted_article(html_bytes, final_url, article)
     except Exception as e:
         logger.exception("extract failed")
         await context.bot.send_message(
@@ -1535,14 +1820,21 @@ async def _process_fetched_html(
         header_parts.append(f"Date: {article.date}")
     await context.bot.send_message(chat_id, "\n".join(header_parts))
 
-    for msg in _format_article_chunks(
-        format_paragraphs_for_telegram(article.text),
-        config.TELEGRAM_CHUNK_CHARS,
-    ):
-        try:
-            await context.bot.send_message(chat_id, msg, parse_mode="HTML")
-        except TelegramError:
-            await context.bot.send_message(chat_id, msg)
+    speak_only = False
+    if update.effective_user:
+        speak_only = load_user_settings(
+            config.USER_SETTINGS_FILE, update.effective_user.id
+        ).speak_only
+
+    if not speak_only:
+        for msg in _format_article_chunks(
+            format_paragraphs_for_telegram(article.text),
+            config.TELEGRAM_CHUNK_CHARS,
+        ):
+            try:
+                await context.bot.send_message(chat_id, msg, parse_mode="HTML")
+            except TelegramError:
+                await context.bot.send_message(chat_id, msg)
 
     if update.effective_user:
         save_last_article(
@@ -1553,7 +1845,7 @@ async def _process_fetched_html(
             article.text,
         )
 
-    if config.CAPTURE_ARTICLE_IMAGES and article.images:
+    if not speak_only and config.CAPTURE_ARTICLE_IMAGES and article.images:
         for idx, image in enumerate(article.images, start=1):
             # Telegram photo captions are limited to 1024 chars.
             base_caption = image.caption or f"Image {idx}"
@@ -1573,13 +1865,25 @@ async def _process_fetched_html(
                 final_url,
             )
         _, actions_kb = _pending_something_wrong_put(
-            update.effective_user.id, final_url, block_token=block_token
+            update.effective_user.id,
+            final_url,
+            block_token=block_token,
+            speak_only=speak_only,
+            generating=speak_only,
         )
-        await context.bot.send_message(
+        next_msg = (
+            "Speak-only is on — sending audio next."
+            if speak_only
+            else "What would you like to do next?"
+        )
+        actions_msg = await context.bot.send_message(
             chat_id,
-            "What would you like to do next?",
+            next_msg,
             reply_markup=actions_kb,
         )
+        _remember_article_action_message(update.effective_user.id, actions_msg)
+        if speak_only:
+            _schedule_speak(update, context)
 
 
 async def _start_eliminate_phrase_prompt(
@@ -1781,9 +2085,15 @@ async def _deliver_research_outcome(
     header = "\n".join(header_lines).strip()
     body = "\n".join(body_lines).strip()
 
+    speak_only = False
+    if update.effective_user:
+        speak_only = load_user_settings(
+            config.USER_SETTINGS_FILE, update.effective_user.id
+        ).speak_only
+
     if header:
         await context.bot.send_message(chat_id, header)
-    if body:
+    if body and not speak_only:
         for msg in _format_article_chunks(
             format_paragraphs_for_telegram(body),
             config.TELEGRAM_CHUNK_CHARS,
@@ -1792,7 +2102,7 @@ async def _deliver_research_outcome(
                 await context.bot.send_message(chat_id, msg, parse_mode="HTML")
             except TelegramError:
                 await context.bot.send_message(chat_id, msg)
-    if sources_part:
+    if sources_part and not speak_only:
         for msg in _format_article_chunks(sources_part, config.TELEGRAM_CHUNK_CHARS):
             try:
                 await context.bot.send_message(chat_id, msg, parse_mode="HTML")
@@ -1802,13 +2112,29 @@ async def _deliver_research_outcome(
     if warning:
         await context.bot.send_message(chat_id, warning)
 
-    await context.bot.send_message(
-        chat_id,
-        "Research article ready. Tap Speak to me for audio (Deep research outro).\n"
+    ready_msg = (
+        "Speak-only is on — sending research audio next.\n"
         "Ask me follow-up questions about this article in plain text, "
-        "or send /nevermind when you're done.",
-        reply_markup=_article_actions_keyboard(),
+        "or send /nevermind when you're done."
+        if speak_only
+        else (
+            "Research article ready. Tap Speak to me for audio (Deep research outro).\n"
+            "Ask me follow-up questions about this article in plain text, "
+            "or send /nevermind when you're done."
+        )
     )
+    actions_msg = await context.bot.send_message(
+        chat_id,
+        ready_msg,
+        reply_markup=_article_actions_keyboard(
+            speak_only=speak_only,
+            generating=speak_only,
+        ),
+    )
+    if update.effective_user:
+        _remember_article_action_message(update.effective_user.id, actions_msg)
+    if speak_only:
+        _schedule_speak(update, context)
 
 
 async def _run_research(
@@ -1984,7 +2310,11 @@ async def on_settings_callback(
         await query.answer("Not authorized.", show_alert=True)
         return
     data = query.data or ""
-    key_map = {"ns:flash": "show_nerd_flash", "ns:eta": "show_tts_eta"}
+    key_map = {
+        "ns:flash": "show_nerd_flash",
+        "ns:eta": "show_tts_eta",
+        "ns:speak": "speak_only",
+    }
     setting_key = key_map.get(data)
     if not setting_key:
         await query.answer()
@@ -2036,6 +2366,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "  Pasting a URL from a listed clickbait site does the same automatically.\n"
         "  /list_clickbaitdeflate, /remove_clickbaitdeflate\n"
         "After audio is ready, tap Fix a word or send /fixaword to tune pronunciation.\n"
+        "While audio is generating, tap Read article to get the article text.\n"
+        "With Speak only on, tap Read article during or after the audio to see the skipped text.\n"
         "Tap Add article to Fix a Word list to save the article + audio for later; "
         "get them back with /fixaword_list.\n"
         "Tap Something wrong? under an article to add the site to the bad domains "
@@ -2048,7 +2380,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "     /delete_pronunciation <from> — remove a rule from tts_replacements.json\n"
         "     /add_pronunciation <from> <to> — add a rule without audio preview\n"
         "     /nerdstats — TTS throughput averages (words/sec, chars/sec)\n"
-        "     /settings — toggle nerd flash and TTS ETA\n"
+        "     /settings — toggle nerd flash, TTS ETA, and speak-only\n"
         "     /nevermind — cancel fix-a-word or other in-progress prompts\n"
         "Filter: /eliminate_phrase — I'll ask for the website, then the phrase to strip\n"
         "        /list_eliminate_phrases [site], /remove_eliminate_phrase <site> <phrase>\n"
@@ -2134,7 +2466,7 @@ async def cmd_fix_403(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     args = context.args or []
-    pending = context.user_data.get("last_403") or {}
+    pending = _recall_last_blocked(context, update.effective_user.id)
     url: str | None = None
     domain: str | None = None
 
@@ -2353,6 +2685,63 @@ async def cmd_override_bad_domain(update: Update, context: ContextTypes.DEFAULT_
         )
 
 
+@asynccontextmanager
+async def _slow_fetch_notice(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    domain: str | None,
+):
+    """Tell the user quickly when a fetch is slow, and record request-to-finish time."""
+    chat_id = _action_chat_id(update)
+    started = time.perf_counter()
+    done = asyncio.Event()
+    notice: Message | None = None
+
+    async def _notify_if_slow() -> None:
+        nonlocal notice
+        eta = estimate_fetch_seconds(config.FETCH_TIMING_FILE, domain)
+        known_slow = eta is not None and eta >= config.FETCH_KNOWN_SLOW_SECONDS
+        if not known_slow:
+            try:
+                await asyncio.wait_for(
+                    done.wait(),
+                    timeout=max(0.1, config.FETCH_SLOW_NOTICE_SECONDS),
+                )
+                return
+            except asyncio.TimeoutError:
+                pass
+        if done.is_set() or chat_id is None:
+            return
+        try:
+            notice = await context.bot.send_message(
+                chat_id,
+                format_slow_fetch_notice(domain, eta),
+            )
+        except TelegramError:
+            notice = None
+
+    task = asyncio.create_task(_notify_if_slow())
+    try:
+        yield
+    finally:
+        done.set()
+        try:
+            await task
+        except Exception:
+            logger.debug("slow fetch notice task failed", exc_info=True)
+        elapsed = time.perf_counter() - started
+        try:
+            record_fetch_seconds(config.FETCH_TIMING_FILE, domain, elapsed)
+        except OSError:
+            logger.debug("could not record fetch timing", exc_info=True)
+        if notice is not None:
+            try:
+                await notice.delete()
+            except TelegramError:
+                pass
+
+
 async def _reply_on_chat(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -2422,84 +2811,93 @@ async def _deliver_clickbaitdeflate(
     ):
         domains.add(trial_domain)
 
-    await context.bot.send_chat_action(chat_id=chat.id, action="typing")
-    try:
-        result = await fetch_url(
-            client,
-            url,
-            config.FETCH_SOFT_MAX_BYTES,
-            domains,
-            allow_http=config.ALLOW_HTTP,
-            max_redirects=config.MAX_REDIRECTS,
-            user_agent=config.USER_AGENT,
-        )
-    except FetchError as e:
-        if e.blocked_domain and update.effective_user:
-            context.user_data["last_403"] = {
-                "url": getattr(e, "blocked_url", None) or url,
-                "domain": e.blocked_domain,
-            }
-        if str(e) == "Domain is not on the approved list.":
-            reject = getattr(e, "rejected_url", None) or url
-            domain = registrable_domain_from_url(reject)
-            if domain and is_valid_registrable_domain(domain):
-                await _reply_on_chat(
-                    update,
+    async with _slow_fetch_notice(update, context, domain=trial_domain):
+        await context.bot.send_chat_action(chat_id=chat.id, action="typing")
+        try:
+            result = await fetch_url(
+                client,
+                url,
+                config.FETCH_SOFT_MAX_BYTES,
+                domains,
+                allow_http=config.ALLOW_HTTP,
+                max_redirects=config.MAX_REDIRECTS,
+                user_agent=config.USER_AGENT,
+            )
+        except FetchError as e:
+            if update.effective_user and (
+                e.blocked_domain
+                or str(e).startswith("HTTP 401")
+                or str(e).startswith("HTTP 402")
+                or str(e).startswith("HTTP 403")
+            ):
+                _remember_last_blocked(
                     context,
-                    f"The domain {domain} is not on your approved list.\n"
-                    "Add it with /add_domain, or use /clickbaitdeflate again after "
-                    "approving the site.",
+                    url=getattr(e, "blocked_url", None) or url,
+                    domain=e.blocked_domain,
+                    user_id=update.effective_user.id,
                 )
-                return
-        err_text = _fetch_error_reply(e)
-        await _reply_on_chat(
-            update, context, err_text, reply_markup=_error_markup(update, url)
-        )
-        return
-    except (httpx.HTTPError, OSError) as e:
-        logger.exception("ClickBaitDeflate fetch failed")
-        await _reply_on_chat(
-            update,
-            context,
-            f"Network error: {e}",
-            reply_markup=_error_markup(update, url),
-        )
-        return
+            if str(e) == "Domain is not on the approved list.":
+                reject = getattr(e, "rejected_url", None) or url
+                domain = registrable_domain_from_url(reject)
+                if domain and is_valid_registrable_domain(domain):
+                    await _reply_on_chat(
+                        update,
+                        context,
+                        f"The domain {domain} is not on your approved list.\n"
+                        "Add it with /add_domain, or use /clickbaitdeflate again after "
+                        "approving the site.",
+                    )
+                    return
+            err_text = _fetch_error_reply(e)
+            await _reply_on_chat(
+                update, context, err_text, reply_markup=_error_markup(update, url)
+            )
+            return
+        except (httpx.HTTPError, OSError) as e:
+            logger.exception("ClickBaitDeflate fetch failed")
+            await _reply_on_chat(
+                update,
+                context,
+                f"Network error: {e}",
+                reply_markup=_error_markup(update, url),
+            )
+            return
 
-    if isinstance(result, (FetchOversizeKnown, FetchOversizeUnknown)):
-        await _reply_on_chat(
-            update,
-            context,
-            "This article is too large for ClickBaitDeflate. "
-            "Try the normal article fetch instead (paste the URL without the command).",
-        )
-        return
+        if isinstance(result, (FetchOversizeKnown, FetchOversizeUnknown)):
+            await _reply_on_chat(
+                update,
+                context,
+                "This article is too large for ClickBaitDeflate. "
+                "Try the normal article fetch instead (paste the URL without the command).",
+            )
+            return
 
-    if not isinstance(result, FetchOk):
-        await _reply_on_chat(update, context, "Unexpected fetch result.")
-        return
+        if not isinstance(result, FetchOk):
+            await _reply_on_chat(update, context, "Unexpected fetch result.")
+            return
 
-    final_url = result.final_url
-    try:
-        article = extract_article(result.content, final_url)
-    except Exception as e:
-        logger.exception("ClickBaitDeflate extract failed")
-        await _reply_on_chat(
-            update,
-            context,
-            f"Could not extract article text: {e}",
-            reply_markup=_error_markup(update, final_url),
-        )
-        return
+        final_url = result.final_url
+        try:
+            article = extract_article(result.content, final_url)
+            article = await recover_extracted_article(result.content, final_url, article)
+        except Exception as e:
+            logger.exception("ClickBaitDeflate extract failed")
+            await _reply_on_chat(
+                update,
+                context,
+                f"Could not extract article text: {e}",
+                reply_markup=_error_markup(update, final_url),
+            )
+            return
 
-    if not article.text.strip():
-        await _reply_on_chat(
-            update,
-            context,
-            "No article body found in the HTML (paywall, JS-only page, or unsupported layout).",
-            reply_markup=_error_markup(update, final_url),
-        )
-        return
+        if not article.text.strip():
+            await _reply_on_chat(
+                update,
+                context,
+                "No article body found in the HTML (paywall, JS-only page, or unsupported layout).",
+                reply_markup=_error_markup(update, final_url),
+            )
+            return
 
     status_message: Message | None = None
     try:
@@ -2746,128 +3144,136 @@ async def _deliver_user_url_fetch(
     if overridden and trial_domain and is_valid_registrable_domain(trial_domain):
         domains.add(trial_domain)
 
-    await context.bot.send_chat_action(chat_id=chat.id, action="typing")
-    try:
-        result = await fetch_url(
-            client,
-            url,
-            config.FETCH_SOFT_MAX_BYTES,
-            domains,
-            allow_http=config.ALLOW_HTTP,
-            max_redirects=config.MAX_REDIRECTS,
-            user_agent=config.USER_AGENT,
-        )
-    except FetchError as e:
-        if e.blocked_domain and update.effective_user:
-            context.user_data["last_403"] = {
-                "url": getattr(e, "blocked_url", None) or url,
-                "domain": e.blocked_domain,
-            }
-        if offer_domain_prompt and str(e) == "Domain is not on the approved list.":
-            reject = getattr(e, "rejected_url", None) or url
-            domain = registrable_domain_from_url(reject)
-            if domain and is_valid_registrable_domain(domain):
-                current = load_domains(config.DOMAINS_FILE)
-                bad = load_bad_domains(config.DOMAINS_BAD_FILE)
-                if domain in bad and domain not in overrides:
-                    if update.effective_user:
-                        context.user_data["last_bad_domain"] = {
-                            "url": url,
-                            "domain": domain,
-                        }
-                    await _reply_on_chat(
-                        update,
-                        context,
-                        bad_domain_refusal_message(domain, for_bot=True),
-                    )
-                    return
-                if domain not in current and update.effective_user:
-                    if not config.ASK_ADD_DOMAIN:
-                        current.add(domain)
-                        save_domains(config.DOMAINS_FILE, current)
+    async with _slow_fetch_notice(update, context, domain=trial_domain):
+        await context.bot.send_chat_action(chat_id=chat.id, action="typing")
+        try:
+            result = await fetch_url(
+                client,
+                url,
+                config.FETCH_SOFT_MAX_BYTES,
+                domains,
+                allow_http=config.ALLOW_HTTP,
+                max_redirects=config.MAX_REDIRECTS,
+                user_agent=config.USER_AGENT,
+            )
+        except FetchError as e:
+            if update.effective_user and (
+                e.blocked_domain
+                or str(e).startswith("HTTP 401")
+                or str(e).startswith("HTTP 402")
+                or str(e).startswith("HTTP 403")
+            ):
+                _remember_last_blocked(
+                    context,
+                    url=getattr(e, "blocked_url", None) or url,
+                    domain=e.blocked_domain,
+                    user_id=update.effective_user.id,
+                )
+            if offer_domain_prompt and str(e) == "Domain is not on the approved list.":
+                reject = getattr(e, "rejected_url", None) or url
+                domain = registrable_domain_from_url(reject)
+                if domain and is_valid_registrable_domain(domain):
+                    current = load_domains(config.DOMAINS_FILE)
+                    bad = load_bad_domains(config.DOMAINS_BAD_FILE)
+                    if domain in bad and domain not in overrides:
+                        if update.effective_user:
+                            context.user_data["last_bad_domain"] = {
+                                "url": url,
+                                "domain": domain,
+                            }
                         await _reply_on_chat(
                             update,
                             context,
-                            f"Added {domain} to the approved list. Fetching…",
-                        )
-                        await _deliver_user_url_fetch(
-                            update,
-                            context,
-                            url,
-                            offer_domain_prompt=False,
-                            domain_trial=domain,
+                            bad_domain_refusal_message(domain, for_bot=True),
                         )
                         return
-                    _, kb = _pending_domain_put(
-                        update.effective_user.id,
-                        url,
-                        domain,
-                    )
-                    await _reply_on_chat(
-                        update,
-                        context,
-                        f"The domain {domain} is not on your approved list.\n\n"
-                        "Add it so links to this site work?",
-                        reply_markup=kb,
-                    )
-                    return
-        err_text = _fetch_error_reply(e)
-        await _reply_on_chat(
-            update, context, err_text, reply_markup=_error_markup(update, url)
-        )
-        if domain_trial:
-            await _offer_mark_domain_bad(
+                    if domain not in current and update.effective_user:
+                        if not config.ASK_ADD_DOMAIN:
+                            current.add(domain)
+                            save_domains(config.DOMAINS_FILE, current)
+                            await _reply_on_chat(
+                                update,
+                                context,
+                                f"Added {domain} to the approved list. Fetching…",
+                            )
+                            await _deliver_user_url_fetch(
+                                update,
+                                context,
+                                url,
+                                offer_domain_prompt=False,
+                                domain_trial=domain,
+                            )
+                            return
+                        _, kb = _pending_domain_put(
+                            update.effective_user.id,
+                            url,
+                            domain,
+                        )
+                        await _reply_on_chat(
+                            update,
+                            context,
+                            f"The domain {domain} is not on your approved list.\n\n"
+                            "Add it so links to this site work?",
+                            reply_markup=kb,
+                        )
+                        return
+            err_text = _fetch_error_reply(e)
+            await _reply_on_chat(
+                update, context, err_text, reply_markup=_error_markup(update, url)
+            )
+            if domain_trial:
+                await _offer_mark_domain_bad(
+                    update,
+                    context,
+                    domain=domain_trial,
+                    url=url,
+                    reason=err_text,
+                )
+            return
+        except (httpx.HTTPError, OSError) as e:
+            logger.exception("fetch failed")
+            await _reply_on_chat(
                 update,
                 context,
-                domain=domain_trial,
-                url=url,
-                reason=err_text,
+                f"Network error: {e}",
+                reply_markup=_error_markup(update, url),
             )
-        return
-    except (httpx.HTTPError, OSError) as e:
-        logger.exception("fetch failed")
-        await _reply_on_chat(
-            update,
-            context,
-            f"Network error: {e}",
-            reply_markup=_error_markup(update, url),
-        )
-        return
-
-    if isinstance(result, FetchOversizeKnown):
-        soft = result.soft_limit
-        msg = (
-            f"Response size is about {_format_size(result.content_length)} "
-            f"(soft limit {_format_size(soft)}). Proceed up to "
-            f"{_format_size(config.FETCH_HARD_MAX_BYTES)}?"
-        )
-        if not update.effective_user:
             return
-        _, kb = _pending_put(update.effective_user.id, result.final_url)
-        await _reply_on_chat(update, context, msg, reply_markup=kb)
-        return
 
-    if isinstance(result, FetchOversizeUnknown):
-        msg = (
-            f"Download exceeded soft limit ({_format_size(result.soft_limit)}) "
-            f"after {_format_size(result.bytes_read)} (total size unknown). "
-            f"Proceed and refetch up to {_format_size(config.FETCH_HARD_MAX_BYTES)}?"
-        )
-        if not update.effective_user:
+        if isinstance(result, FetchOversizeKnown):
+            soft = result.soft_limit
+            msg = (
+                f"Response size is about {_format_size(result.content_length)} "
+                f"(soft limit {_format_size(soft)}). Proceed up to "
+                f"{_format_size(config.FETCH_HARD_MAX_BYTES)}?"
+            )
+            if not update.effective_user:
+                return
+            _, kb = _pending_put(update.effective_user.id, result.final_url)
+            await _reply_on_chat(update, context, msg, reply_markup=kb)
             return
-        _, kb = _pending_put(update.effective_user.id, result.final_url)
-        await _reply_on_chat(update, context, msg, reply_markup=kb)
-        return
 
-    if isinstance(result, FetchOk):
-        await _process_fetched_html(
-            update,
-            context,
-            result.content,
-            result.final_url,
-            result.content_type,
-            domain_trial=domain_trial,
-        )
+        if isinstance(result, FetchOversizeUnknown):
+            msg = (
+                f"Download exceeded soft limit ({_format_size(result.soft_limit)}) "
+                f"after {_format_size(result.bytes_read)} (total size unknown). "
+                f"Proceed and refetch up to {_format_size(config.FETCH_HARD_MAX_BYTES)}?"
+            )
+            if not update.effective_user:
+                return
+            _, kb = _pending_put(update.effective_user.id, result.final_url)
+            await _reply_on_chat(update, context, msg, reply_markup=kb)
+            return
+
+        if isinstance(result, FetchOk):
+            await _process_fetched_html(
+                update,
+                context,
+                result.content,
+                result.final_url,
+                result.content_type,
+                domain_trial=domain_trial,
+            )
 
 
 async def ignore_unlisted_slash_command(
@@ -3002,6 +3408,56 @@ async def _run_speak_phrase(
     )
 
 
+async def _send_cached_article_text(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    user_id: int,
+    chat_id: int,
+) -> None:
+    """Send the last cached article body (used by speak-only Read article)."""
+    purge_article_cache(config.ARTICLE_CACHE_DIR, config.LAST_ARTICLE_TTL_SECONDS)
+    cached = load_last_article(
+        config.ARTICLE_CACHE_DIR,
+        user_id,
+        ttl_seconds=config.LAST_ARTICLE_TTL_SECONDS,
+    )
+    if cached is None or not cached.text.strip():
+        await _bot_send_text(
+            update,
+            context,
+            "No recent article. Send a news URL first, then tap Read article.",
+            chat_id=chat_id,
+        )
+        return
+
+    for msg in _format_article_chunks(
+        format_paragraphs_for_telegram(cached.text),
+        config.TELEGRAM_CHUNK_CHARS,
+    ):
+        try:
+            await context.bot.send_message(chat_id, msg, parse_mode="HTML")
+        except TelegramError:
+            await context.bot.send_message(chat_id, msg)
+
+    if is_research_article_url(cached.url):
+        pending = _pending_research_chat_get(user_id)
+        if pending is not None and pending.source_titles:
+            lines = ["SOURCES"]
+            for title, url in zip(pending.source_titles, pending.source_urls):
+                lines.append(f"• {title}")
+                if url:
+                    lines.append(f"  {url}")
+            for msg in _format_article_chunks(
+                "\n".join(lines),
+                config.TELEGRAM_CHUNK_CHARS,
+            ):
+                try:
+                    await context.bot.send_message(chat_id, msg, parse_mode="HTML")
+                except TelegramError:
+                    await context.bot.send_message(chat_id, msg)
+
+
 async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_user:
         return
@@ -3038,13 +3494,14 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         eta_suffix = format_eta_suffix(
             estimate_gen_seconds(config.NERD_STATS_FILE, approx_chars)
         )
-    await _bot_send_text(
-        update,
-        context,
+    await _set_article_actions_generating(update, context, generating=True)
+    await context.bot.send_message(
+        chat_id,
         "🎵Generating audio… this may take a few minutes."
         f"{eta_suffix} "
-        "You can fetch another article while you wait.",
-        chat_id=chat_id,
+        "You can fetch another article while you wait. "
+        "Tap Read article if you want the text now.",
+        reply_markup=_read_article_keyboard(),
     )
     await context.bot.send_chat_action(chat_id=chat_id, action="upload_audio")
 
@@ -3068,6 +3525,7 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
     except Exception as e:
         logger.exception("TTS failed")
+        await _set_article_actions_generating(update, context, generating=False)
         await _bot_send_text(update, context, f"Could not generate audio: {e}", chat_id=chat_id)
         return
 
@@ -3101,6 +3559,7 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                     performer=performer,
                 )
         except TelegramError as e:
+            await _set_article_actions_generating(update, context, generating=False)
             await _bot_send_text(update, context, f"Could not send audio: {e}", chat_id=chat_id)
             return
 
@@ -3126,11 +3585,23 @@ async def _run_speak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         audio_paths=list(parts),
         expires_monotonic=time.monotonic() + config.LAST_ARTICLE_TTL_SECONDS,
     )
+    after_audio_msg = (
+        "🎵Anything sound wrong? Tap Read article for the skipped text, "
+        "Fix a word to tune pronunciation, or add this article to your "
+        "Fix a Word list to come back to it later."
+        if user_settings.speak_only
+        else (
+            "🎵Anything sound wrong? Tap Fix a word to tune pronunciation, "
+            "or add this article to your Fix a Word list to come back to it later."
+        )
+    )
     await context.bot.send_message(
         chat_id,
-        "🎵Anything sound wrong? Tap Fix a word to tune pronunciation, "
-        "or add this article to your Fix a Word list to come back to it later.",
-        reply_markup=_after_audio_keyboard(fixaword_token),
+        after_audio_msg,
+        reply_markup=_after_audio_keyboard(
+            fixaword_token,
+            include_read_article=user_settings.speak_only,
+        ),
     )
 
 
@@ -3510,17 +3981,18 @@ async def cmd_delete_pronunciation(update: Update, context: ContextTypes.DEFAULT
         f"No exact rule for {from_text!r}. Closest matches — tap Delete, "
         "or retry with the exact `from` text:"
     ]
-    rows: list[list[InlineKeyboardButton]] = []
+    buttons: list[InlineKeyboardButton] = []
     for i, rule in enumerate(matches, start=1):
         lines.append(f"{i}. {rule.from_text!r} → {rule.to_text!r}")
         token = _pending_rule_action_put(
             update.effective_user.id, rule.from_text, rule.to_text
         )
-        rows.append(
-            [InlineKeyboardButton(f"Delete {i}", callback_data=f"rd:{token}")]
+        buttons.append(
+            InlineKeyboardButton(f"Delete {i}", callback_data=f"rd:{token}")
         )
     await update.message.reply_text(
-        "\n".join(lines), reply_markup=InlineKeyboardMarkup(rows)
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(_two_column_rows(buttons)),
     )
 
 
@@ -3873,19 +4345,48 @@ async def on_article_action_callback(
         _CALLBACK_SAVE,
         _CALLBACK_ELIMINATE,
         _CALLBACK_WORD_FIX,
+        _CALLBACK_READ,
     ):
         await query.answer()
         return
 
     await query.answer()
+    if data == _CALLBACK_READ:
+        markup = query.message.reply_markup if query.message else None
+        if markup is not None:
+            kept = [
+                button
+                for row in markup.inline_keyboard
+                for button in row
+                if button.callback_data != _CALLBACK_READ
+            ]
+            try:
+                await query.edit_message_reply_markup(
+                    reply_markup=(
+                        InlineKeyboardMarkup(_two_column_rows(kept)) if kept else None
+                    )
+                )
+            except TelegramError:
+                pass
+        user_id = update.effective_user.id
+        chat_id = _action_chat_id(update)
+        if chat_id is None:
+            return
+        await _send_cached_article_text(
+            update, context, user_id=user_id, chat_id=chat_id
+        )
+        return
+
+    if data == _CALLBACK_SPEAK:
+        _schedule_speak(update, context)
+        return
+
     try:
         await query.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
         pass
 
-    if data == _CALLBACK_SPEAK:
-        _schedule_speak(update, context)
-    elif data == _CALLBACK_SAVE:
+    if data == _CALLBACK_SAVE:
         await _run_save_to_disk(update, context)
     elif data == _CALLBACK_ELIMINATE:
         user_id = update.effective_user.id
@@ -3997,18 +4498,86 @@ async def cmd_list_workarounds(update: Update, context: ContextTypes.DEFAULT_TYP
 
 def _fixaword_entry_keyboard(entry_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [
+        _two_column_rows(
             [
                 InlineKeyboardButton("Fix a word", callback_data=f"fwf:{entry_id}"),
-                InlineKeyboardButton("Regenerate audio", callback_data=f"fwr:{entry_id}"),
-            ],
-            [InlineKeyboardButton("Remove from list", callback_data=f"fwd:{entry_id}")],
-        ]
+                InlineKeyboardButton(
+                    "Regenerate audio", callback_data=f"fwr:{entry_id}"
+                ),
+                InlineKeyboardButton("Remove from list", callback_data=f"fwd:{entry_id}"),
+            ]
+        )
     )
 
 
 def _fixaword_entry_label(entry: FixAWordEntry) -> str:
     return (entry.title or "Untitled").strip()
+
+
+def _fixaword_open_button_label(entry: FixAWordEntry) -> str:
+    """Button text: 'Fix' + first three title words + '…'."""
+    words = re.findall(r"\w+", _fixaword_entry_label(entry), flags=re.UNICODE)[:3]
+    stub = " ".join(words) if words else "Untitled"
+    return f"Fix {stub}…"[:64]
+
+
+def _fixaword_list_lines(entries: list[FixAWordEntry]) -> list[str]:
+    lines: list[str] = []
+    for i, entry in enumerate(entries, start=1):
+        when = time.strftime("%Y-%m-%d", time.localtime(entry.saved_at))
+        site = _flag_domain_for_url(entry.url) if entry.url.startswith("http") else ""
+        audio = "audio" if entry.audio_paths else "no audio"
+        lines.append(
+            f"{i}. {_fixaword_entry_label(entry)}\n"
+            f"    {site + ', ' if site else ''}{when}, {audio}"
+        )
+    return lines
+
+
+def _fixaword_list_message(
+    entries: list[FixAWordEntry],
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Main list: Fix <title stub> per article, Remove at the bottom."""
+    lines = [
+        "Saved Fix a Word articles (newest first).\n"
+        "Tap a Fix button to get the article and audio, or Remove… to choose one to delete:"
+    ]
+    lines.extend(_fixaword_list_lines(entries))
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                _fixaword_open_button_label(entry),
+                callback_data=f"fwg:{entry.id}",
+            )
+        ]
+        for entry in entries
+    ]
+    rows.append(
+        [InlineKeyboardButton("Remove…", callback_data="fwm")]
+    )
+    return "\n".join(lines)[:4000], InlineKeyboardMarkup(rows)
+
+
+def _fixaword_remove_picker_message(
+    entries: list[FixAWordEntry],
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Removal picker: one Remove button per article, plus Back."""
+    lines = [
+        "Which article should I remove from the Fix a Word list?\n"
+        "Tap one to delete it, or Back to return to the list:"
+    ]
+    lines.extend(_fixaword_list_lines(entries))
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                f"Remove {i}: {_fixaword_entry_label(entry)}"[:60],
+                callback_data=f"fwd:{entry.id}",
+            )
+        ]
+        for i, entry in enumerate(entries, start=1)
+    ]
+    rows.append([InlineKeyboardButton("Back", callback_data="fwb")])
+    return "\n".join(lines)[:4000], InlineKeyboardMarkup(rows)
 
 
 async def cmd_fixaword_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4024,34 +4593,15 @@ async def cmd_fixaword_list(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "Add article to Fix a Word list."
         )
         return
-    entries = entries[:30]
-    lines = ["Saved Fix a Word articles (newest first). Tap one to get the article and audio:"]
-    rows: list[list[InlineKeyboardButton]] = []
-    for i, entry in enumerate(entries, start=1):
-        when = time.strftime("%Y-%m-%d", time.localtime(entry.saved_at))
-        site = _flag_domain_for_url(entry.url) if entry.url.startswith("http") else ""
-        audio = "audio" if entry.audio_paths else "no audio"
-        lines.append(
-            f"{i}. {_fixaword_entry_label(entry)}\n    {site + ', ' if site else ''}{when}, {audio}"
-        )
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"{i}. {_fixaword_entry_label(entry)}"[:60],
-                    callback_data=f"fwg:{entry.id}",
-                )
-            ]
-        )
-    await update.message.reply_text(
-        "\n".join(lines)[:4000], reply_markup=InlineKeyboardMarkup(rows)
-    )
+    text, markup = _fixaword_list_message(entries[:30])
+    await update.message.reply_text(text, reply_markup=markup)
 
 
 async def _send_fixaword_entry(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, entry: FixAWordEntry
 ) -> None:
     title = _fixaword_entry_label(entry)
-    # Same layout as when the article was first fetched: header, then text messages.
+    # Audio first so you can listen while the text follows.
     header = []
     if entry.url:
         header.append(f"URL: {entry.url}")
@@ -4059,15 +4609,6 @@ async def _send_fixaword_entry(
         header.append(f"Title: {entry.title}")
     if header:
         await context.bot.send_message(chat_id, "\n".join(header))
-
-    for msg in _format_article_chunks(
-        format_paragraphs_for_telegram(entry.read_text()),
-        config.TELEGRAM_CHUNK_CHARS,
-    ):
-        try:
-            await context.bot.send_message(chat_id, msg, parse_mode="HTML")
-        except TelegramError:
-            await context.bot.send_message(chat_id, msg)
 
     source_domain = registrable_domain_from_url(entry.url) if entry.url else None
     performer = domain_to_display_name(source_domain, fallback="News Catcher")
@@ -4090,6 +4631,16 @@ async def _send_fixaword_entry(
                 title=part_title,
                 performer=performer,
             )
+
+    for msg in _format_article_chunks(
+        format_paragraphs_for_telegram(entry.read_text()),
+        config.TELEGRAM_CHUNK_CHARS,
+    ):
+        try:
+            await context.bot.send_message(chat_id, msg, parse_mode="HTML")
+        except TelegramError:
+            await context.bot.send_message(chat_id, msg)
+
     await context.bot.send_message(
         chat_id,
         "Tap Fix a word to correct a pronunciation in this article.",
@@ -4097,10 +4648,20 @@ async def _send_fixaword_entry(
     )
 
 
+def _fixaword_callback_datas(query) -> list[str]:
+    if not query.message or not query.message.reply_markup:
+        return []
+    return [
+        btn.callback_data or ""
+        for row in query.message.reply_markup.inline_keyboard
+        for btn in row
+    ]
+
+
 async def on_fixaword_callback(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Fix a Word list: add (fwa), get (fwg), fix (fwf), regenerate (fwr), remove (fwd)."""
+    """Fix a Word: add, get, fix, regenerate, remove menu/picker/delete, back."""
     query = update.callback_query
     if not query or not query.data or not update.effective_user:
         return
@@ -4124,8 +4685,13 @@ async def on_fixaword_callback(
             return
         await query.answer()
         PENDING_FIXAWORD_ADD.pop(ref, None)
+        speak_only = load_user_settings(
+            config.USER_SETTINGS_FILE, user_id
+        ).speak_only
         try:
-            await query.edit_message_reply_markup(reply_markup=_after_audio_keyboard())
+            await query.edit_message_reply_markup(
+                reply_markup=_after_audio_keyboard(include_read_article=speak_only)
+            )
         except TelegramError:
             pass
         try:
@@ -4153,10 +4719,54 @@ async def on_fixaword_callback(
         )
         return
 
+    if action in ("fwm", "fwb"):
+        entries = list_fixaword_entries(config.FIXAWORD_DIR, user_id)[:30]
+        await query.answer()
+        try:
+            if not entries:
+                await query.edit_message_text("The Fix a Word list is empty.")
+            elif action == "fwm":
+                text, markup = _fixaword_remove_picker_message(entries)
+                await query.edit_message_text(text, reply_markup=markup)
+            else:
+                text, markup = _fixaword_list_message(entries)
+                await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
+
     entry = get_fixaword_entry(config.FIXAWORD_DIR, user_id, ref)
     if entry is None:
         await query.answer("That article is no longer on your list.", show_alert=True)
         return
+
+    if action == "fwd":
+        label = _fixaword_entry_label(entry)
+        datas = _fixaword_callback_datas(query)
+        in_remove_picker = any(d == "fwb" for d in datas)
+        await asyncio.to_thread(remove_fixaword_entry, config.FIXAWORD_DIR, user_id, ref)
+        remaining = list_fixaword_entries(config.FIXAWORD_DIR, user_id)[:30]
+        await query.answer(f"Removed: {label}")
+        try:
+            if in_remove_picker and remaining:
+                text, markup = _fixaword_remove_picker_message(remaining)
+                await query.edit_message_text(text, reply_markup=markup)
+            elif in_remove_picker:
+                await query.edit_message_text(
+                    f"Removed: {label}\n\nThe Fix a Word list is empty."
+                )
+            else:
+                await query.edit_message_reply_markup(reply_markup=None)
+                await _bot_send_text(
+                    update,
+                    context,
+                    f"Removed from your Fix a Word list: {label}",
+                    chat_id=chat_id,
+                )
+        except TelegramError:
+            pass
+        return
+
     await query.answer()
 
     if action == "fwg":
@@ -4188,18 +4798,6 @@ async def on_fixaword_callback(
             config.ARTICLE_CACHE_DIR, user_id, entry.url, entry.title, text
         )
         _schedule_speak(update, context)
-    elif action == "fwd":
-        await asyncio.to_thread(remove_fixaword_entry, config.FIXAWORD_DIR, user_id, ref)
-        try:
-            await query.edit_message_reply_markup(reply_markup=None)
-        except TelegramError:
-            pass
-        await _bot_send_text(
-            update,
-            context,
-            f"Removed from your Fix a Word list: {_fixaword_entry_label(entry)}",
-            chat_id=chat_id,
-        )
 
 
 async def _answer_research_question(
@@ -5010,7 +5608,7 @@ async def cmd_list_eliminate_phrases(
         return
 
     lines: list[str] = ["Eliminated phrases:"]
-    rows: list[list[InlineKeyboardButton]] = []
+    rows: list[InlineKeyboardButton] = []
     for domain, phrases in sorted(sites.items()):
         lines.append(f"\n{domain}")
         for i, phrase in enumerate(phrases, start=1):
@@ -5022,10 +5620,12 @@ async def cmd_list_eliminate_phrases(
             label = f"Delete {domain} #{i}"
             if len(label) > 64:
                 label = f"Delete #{i}"
-            rows.append([InlineKeyboardButton(label, callback_data=f"ed:{token}")])
+            rows.append(InlineKeyboardButton(label, callback_data=f"ed:{token}"))
     await update.message.reply_text(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(rows) if rows else None,
+        reply_markup=(
+            InlineKeyboardMarkup(_two_column_rows(rows)) if rows else None
+        ),
     )
 
 
@@ -5427,38 +6027,43 @@ async def _fetch_article_into_cache(
     """Fetch and cache an article; return error message or None on success."""
     client: httpx.AsyncClient = context.application.bot_data["http_client"]
     domains = load_domains(config.DOMAINS_FILE)
-    try:
-        result = await fetch_url(
-            client,
-            url,
-            config.FETCH_SOFT_MAX_BYTES,
-            domains,
-            allow_http=config.ALLOW_HTTP,
-            max_redirects=config.MAX_REDIRECTS,
-            user_agent=config.USER_AGENT,
+    domain = registrable_domain_from_url(url)
+    async with _slow_fetch_notice(update, context, domain=domain):
+        try:
+            result = await fetch_url(
+                client,
+                url,
+                config.FETCH_SOFT_MAX_BYTES,
+                domains,
+                allow_http=config.ALLOW_HTTP,
+                max_redirects=config.MAX_REDIRECTS,
+                user_agent=config.USER_AGENT,
+            )
+        except FetchError as e:
+            return _fetch_error_reply(e)
+        except (httpx.HTTPError, OSError) as e:
+            return f"Network error: {e}"
+
+        if not isinstance(result, FetchOk):
+            return "Article is large — paste the URL to fetch with oversize confirmation."
+
+        try:
+            article = extract_article(result.content, result.final_url)
+            article = await recover_extracted_article(
+                result.content, result.final_url, article
+            )
+        except Exception as e:
+            return f"Could not extract article text: {e}"
+        if not article.text.strip():
+            return "No article body found."
+        save_last_article(
+            config.ARTICLE_CACHE_DIR,
+            user_id,
+            result.final_url,
+            article.title,
+            article.text,
         )
-    except FetchError as e:
-        return _fetch_error_reply(e)
-    except (httpx.HTTPError, OSError) as e:
-        return f"Network error: {e}"
-
-    if not isinstance(result, FetchOk):
-        return "Article is large — paste the URL to fetch with oversize confirmation."
-
-    try:
-        article = extract_article(result.content, result.final_url)
-    except Exception as e:
-        return f"Could not extract article text: {e}"
-    if not article.text.strip():
-        return "No article body found."
-    save_last_article(
-        config.ARTICLE_CACHE_DIR,
-        user_id,
-        result.final_url,
-        article.title,
-        article.text,
-    )
-    return None
+        return None
 
 
 async def _speak_watch_posts(
@@ -5680,6 +6285,122 @@ async def on_domain_add_callback(update: Update, context: ContextTypes.DEFAULT_T
     )
 
 
+async def _deliver_browser_only_fetch(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    url: str,
+) -> None:
+    """Force persistent-Chrome fetch (Telegram Retry via Chrome)."""
+    chat = update.effective_chat
+    if not chat:
+        return
+    domains = set(load_domains(config.DOMAINS_FILE))
+    host = (urlparse(url).hostname or "").lower()
+    trial = registrable_domain_from_url(url)
+    if host and not host_allowed(host, domains):
+        if trial and is_valid_registrable_domain(trial):
+            domains.add(trial)
+        else:
+            await _reply_on_chat(
+                update,
+                context,
+                "That URL’s domain is not on the approved list. Use /add_domain first.",
+            )
+            return
+
+    async with _slow_fetch_notice(update, context, domain=trial):
+        await context.bot.send_chat_action(chat_id=chat.id, action="typing")
+        try:
+            result = await try_browser_only_fetch(
+                url,
+                config.FETCH_SOFT_MAX_BYTES,
+                domains,
+                allow_http=config.ALLOW_HTTP,
+                user_agent=config.USER_AGENT,
+                http_status=401,
+            )
+        except FetchError as e:
+            if update.effective_user:
+                _remember_last_blocked(
+                    context,
+                    url=getattr(e, "blocked_url", None) or url,
+                    domain=e.blocked_domain,
+                    user_id=update.effective_user.id,
+                )
+            err_text = _fetch_error_reply(e)
+            await _reply_on_chat(
+                update, context, err_text, reply_markup=_error_markup(update, url)
+            )
+            return
+        except Exception as e:
+            logger.exception("browser-only fetch failed")
+            await _reply_on_chat(
+                update,
+                context,
+                f"Browser fetch failed: {e}",
+                reply_markup=_error_markup(update, url),
+            )
+            return
+
+        if isinstance(result, FetchOversizeKnown):
+            soft = result.soft_limit
+            msg = (
+                f"Response size is about {_format_size(result.content_length)} "
+                f"(soft limit {_format_size(soft)}). Proceed up to "
+                f"{_format_size(config.FETCH_HARD_MAX_BYTES)}?"
+            )
+            if not update.effective_user:
+                return
+            _, kb = _pending_put(update.effective_user.id, result.final_url)
+            await _reply_on_chat(update, context, msg, reply_markup=kb)
+            return
+
+        if isinstance(result, FetchOk):
+            await _process_fetched_html(
+                update,
+                context,
+                result.content,
+                result.final_url,
+                result.content_type,
+                domain_trial=trial,
+            )
+
+
+async def on_retry_chrome_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Inline Retry via Chrome: browser-only refetch of last blocked URL."""
+    query = update.callback_query
+    if not query or not update.effective_user:
+        return
+    if not _allowed_user(update.effective_user.id):
+        await query.answer("Not authorized.", show_alert=True)
+        return
+
+    pending = _recall_last_blocked(context, update.effective_user.id)
+    url = pending.get("url")
+    if not url or not isinstance(url, str):
+        await query.answer(
+            "No recent blocked URL. Send the article link again first.",
+            show_alert=True,
+        )
+        return
+
+    await query.answer()
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except TelegramError:
+        pass
+
+    domain = pending.get("domain") or registrable_domain_from_url(url) or "site"
+    await _reply_on_chat(
+        update,
+        context,
+        f"Retrying {domain} via Chrome (persistent profile)…",
+    )
+    await _deliver_browser_only_fetch(update, context, url)
+
+
 async def on_domain_bad_callback(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -5756,47 +6477,49 @@ async def on_oversize_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
     client: httpx.AsyncClient = context.application.bot_data["http_client"]
     domains = load_domains(config.DOMAINS_FILE)
-    await query.edit_message_text("Downloading with raised limit…")
-    try:
-        result = await fetch_url(
-            client,
-            pending.url,
-            config.FETCH_HARD_MAX_BYTES,
-            domains,
-            allow_http=config.ALLOW_HTTP,
-            max_redirects=config.MAX_REDIRECTS,
-            user_agent=config.USER_AGENT,
-        )
-    except FetchError as e:
-        await context.bot.send_message(query.message.chat_id, _fetch_error_reply(e))
-        return
-    except (httpx.HTTPError, OSError) as e:
-        logger.exception("fetch failed")
-        await context.bot.send_message(query.message.chat_id, f"Network error: {e}")
-        return
+    domain = registrable_domain_from_url(pending.url)
+    async with _slow_fetch_notice(update, context, domain=domain):
+        await query.edit_message_text("Downloading with raised limit…")
+        try:
+            result = await fetch_url(
+                client,
+                pending.url,
+                config.FETCH_HARD_MAX_BYTES,
+                domains,
+                allow_http=config.ALLOW_HTTP,
+                max_redirects=config.MAX_REDIRECTS,
+                user_agent=config.USER_AGENT,
+            )
+        except FetchError as e:
+            await context.bot.send_message(query.message.chat_id, _fetch_error_reply(e))
+            return
+        except (httpx.HTTPError, OSError) as e:
+            logger.exception("fetch failed")
+            await context.bot.send_message(query.message.chat_id, f"Network error: {e}")
+            return
 
-    if isinstance(result, FetchOversizeKnown):
-        await context.bot.send_message(
-            query.message.chat_id,
-            f"Still too large: about {_format_size(result.content_length)} "
-            f"(hard max {_format_size(config.FETCH_HARD_MAX_BYTES)}).",
-        )
-        return
-    if isinstance(result, FetchOversizeUnknown):
-        await context.bot.send_message(
-            query.message.chat_id,
-            "Response still exceeds the hard size limit.",
-        )
-        return
-    if isinstance(result, FetchOk):
-        fake_update = update
-        await _process_fetched_html(
-            fake_update,
-            context,
-            result.content,
-            result.final_url,
-            result.content_type,
-        )
+        if isinstance(result, FetchOversizeKnown):
+            await context.bot.send_message(
+                query.message.chat_id,
+                f"Still too large: about {_format_size(result.content_length)} "
+                f"(hard max {_format_size(config.FETCH_HARD_MAX_BYTES)}).",
+            )
+            return
+        if isinstance(result, FetchOversizeUnknown):
+            await context.bot.send_message(
+                query.message.chat_id,
+                "Response still exceeds the hard size limit.",
+            )
+            return
+        if isinstance(result, FetchOk):
+            fake_update = update
+            await _process_fetched_html(
+                fake_update,
+                context,
+                result.content,
+                result.final_url,
+                result.content_type,
+            )
 
 
 async def _post_init(app: Application) -> None:
@@ -5837,7 +6560,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("delete_pronunciation", "Delete a pronunciation rule"),
                 BotCommand("add_pronunciation", "Add a pronunciation rule (no audio)"),
                 BotCommand("nerdstats", "TTS throughput averages (words/sec)"),
-                BotCommand("settings", "Toggle nerd flash and TTS ETA"),
+                BotCommand("settings", "Toggle nerd flash, TTS ETA, speak-only"),
                 BotCommand("nevermind", "Cancel in-progress prompts; wait for URL"),
                 BotCommand("watch_add", "Watch a blog for new posts"),
                 BotCommand("watch_list", "List watched blogs"),
@@ -5980,7 +6703,9 @@ def main() -> None:
     app.add_handler(CommandHandler("remove_strip_rule", cmd_remove_strip_rule))
     app.add_handler(CallbackQueryHandler(on_eliminate_delete_callback, pattern=r"^ed:"))
     app.add_handler(CallbackQueryHandler(on_something_wrong_callback, pattern=r"^sw[bfx]?:"))
-    app.add_handler(CallbackQueryHandler(on_fixaword_callback, pattern=r"^fw[agfrd]:"))
+    app.add_handler(
+        CallbackQueryHandler(on_fixaword_callback, pattern=r"^fw(?:[agfrd]:|[mb]$)")
+    )
     app.add_handler(CallbackQueryHandler(on_pronunciation_callback, pattern=r"^ri?:"))
     app.add_handler(CallbackQueryHandler(on_rule_action_callback, pattern=r"^r[pdna]:"))
     app.add_handler(CallbackQueryHandler(on_settings_callback, pattern=r"^ns:"))
@@ -5992,6 +6717,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(on_clickbait_add_callback, pattern=r"^cbd:"))
     app.add_handler(CallbackQueryHandler(on_domain_add_callback, pattern=r"^[yn]:"))
     app.add_handler(CallbackQueryHandler(on_domain_bad_callback, pattern=r"^[bk]:"))
+    app.add_handler(CallbackQueryHandler(on_retry_chrome_callback, pattern=r"^abr:"))
     app.add_handler(CallbackQueryHandler(on_oversize_callback, pattern=r"^[px]:"))
     app.add_handler(CallbackQueryHandler(on_article_action_callback, pattern=r"^a:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))

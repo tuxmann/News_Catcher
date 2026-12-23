@@ -11,6 +11,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return float(raw)
+
+
 def _int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -75,6 +82,13 @@ if not FIXAWORD_DIR.is_absolute():
 FETCH_SOFT_MAX_BYTES = _int("FETCH_SOFT_MAX_BYTES", 5 * 1024 * 1024)
 FETCH_HARD_MAX_BYTES = _int("FETCH_HARD_MAX_BYTES", 20 * 1024 * 1024)
 FETCH_TIMEOUT_SECONDS = _int("FETCH_TIMEOUT_SECONDS", 20)
+# If a fetch is still running after this many seconds, tell the user it will take a bit.
+FETCH_SLOW_NOTICE_SECONDS = _float("FETCH_SLOW_NOTICE_SECONDS", 2.0)
+# If this site's recorded average is at least this long, notify immediately.
+FETCH_KNOWN_SLOW_SECONDS = _float("FETCH_KNOWN_SLOW_SECONDS", 5.0)
+FETCH_TIMING_FILE = Path(os.environ.get("FETCH_TIMING_FILE", "data/fetch_timings.json"))
+if not FETCH_TIMING_FILE.is_absolute():
+    FETCH_TIMING_FILE = PROJECT_ROOT / FETCH_TIMING_FILE
 MAX_REDIRECTS = _int("MAX_REDIRECTS", 5)
 ALLOW_HTTP = _bool("ALLOW_HTTP", False)
 # Default matches a normal desktop Chrome build. Short/custom UAs often get HTTP 401 from
@@ -128,6 +142,8 @@ PLAYWRIGHT_CDP_URL = os.environ.get("PLAYWRIGHT_CDP_URL", "").strip()
 # ephemeral Playwright contexts; a real profile directory usually does within seconds.
 _pw_profile_raw = os.environ.get("PLAYWRIGHT_USER_DATA_DIR", "data/playwright_profile").strip()
 PLAYWRIGHT_USER_DATA_DIR = Path(_pw_profile_raw or "data/playwright_profile")
+# Copy allowlisted cookies from desktop Chrome so subscriber sessions (WaPo, etc.) apply.
+PLAYWRIGHT_IMPORT_CHROME_COOKIES = _bool("PLAYWRIGHT_IMPORT_CHROME_COOKIES", True)
 
 # On HTTP 403, try WordPress REST API before headless browser (no Cloudflare on many hosts).
 _wp_api_raw = os.environ.get("WORDPRESS_API_DOMAINS")
@@ -218,6 +234,12 @@ USER_SETTINGS_FILE = Path(
 )
 if not USER_SETTINGS_FILE.is_absolute():
     USER_SETTINGS_FILE = PROJECT_ROOT / USER_SETTINGS_FILE
+# Last antibot-blocked URL per user (Retry via Chrome survives bot restarts)
+LAST_BLOCKED_FILE = Path(
+    os.environ.get("LAST_BLOCKED_FILE", "data/last_blocked.json")
+)
+if not LAST_BLOCKED_FILE.is_absolute():
+    LAST_BLOCKED_FILE = PROJECT_ROOT / LAST_BLOCKED_FILE
 # Telegram send_audio limit (bytes); split into parts if larger
 TELEGRAM_AUDIO_MAX_BYTES = _int("TELEGRAM_AUDIO_MAX_BYTES", 48 * 1024 * 1024)
 

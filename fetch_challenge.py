@@ -19,7 +19,6 @@ _CHALLENGE_MARKERS = (
     "challengehelp@humansecurity.com",
     "window._pxvid",
     'id="cmsg"',
-    "datadome",
     "captcha-delivery.com",
     "geo.captcha-delivery.com",
     "access issue help",
@@ -29,7 +28,22 @@ _CHALLENGE_MARKERS = (
     "don't have permission to access",
     "do not have permission to access",
     "errors.edgesuite.net",
+    "are you a robot",
+    "not a robot",
+    "verify that you're not a robot",
+    "verify that you are not a robot",
+    "please click the box below",
+    "let us know you're not a robot",
+    "gokuprops",
+    "awswafcookiedomainlist",
+    "toadmash",
+    "verifying your device",
+    "verifying device",
 )
+
+# js.datadome.co/tags.js is present on many real article pages (WSJ, Forbes).
+# Only treat DataDome as a block when the document still looks like a shell.
+_DATADOME_SHELL_MAX_BYTES = 20_000
 
 
 def extract_title(html: str) -> str | None:
@@ -50,6 +64,8 @@ def looks_like_challenge_page(html: str, title: str | None = None) -> bool:
     title_blob = (title or extract_title(html) or "").lower()
     blob = title_blob + " " + html[:12000].lower()
     if any(m in blob for m in _CHALLENGE_MARKERS):
+        return True
+    if "datadome" in blob and len(html) < _DATADOME_SHELL_MAX_BYTES:
         return True
     # DataDome often returns a tiny page titled only "reuters.com".
     if title_blob.strip() in ("reuters.com", "www.reuters.com") and len(html) < 8000:

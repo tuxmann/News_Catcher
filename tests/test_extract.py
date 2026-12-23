@@ -262,5 +262,132 @@ class TestBloombergNextData(unittest.TestCase):
         self.assertGreater(article.text.count("\n\n"), 1)
 
 
+class TestFusionAndParagraphFallback(unittest.TestCase):
+    def test_tampa_fusion_global_content(self) -> None:
+        html = """
+<html><body>
+<p>Anyone can view a sampling of recent comments.</p>
+<script>
+Fusion.globalContent = {"headlines":{"basic":"Pilot arrested"},"credits":{"by":[{"name":"David Goodhue"}]},"first_publish_date":"2026-12-14T12:00:00Z","content_elements":[
+{"type":"text","content":"Steven Mylrea was arrested in Central Florida Saturday after a confrontation."},
+{"type":"text","content":"His arrest came about two hours after a disturbance at a motel."},
+{"type":"text","content":"On Monday he was still in jail on battery charges."}
+]};
+</script>
+</body></html>
+""".encode()
+        article = extract_article(
+            html,
+            "https://www.tampabay.com/news/florida/2026/12/14/example/",
+        )
+        self.assertEqual(article.title, "Pilot arrested")
+        self.assertEqual(article.author, "David Goodhue")
+        self.assertIn("Steven Mylrea was arrested", article.text)
+        self.assertIn("still in jail", article.text)
+        self.assertNotIn("sampling of recent comments", article.text)
+
+    def test_prefers_article_paragraphs_when_longer(self) -> None:
+        paras = "".join(
+            f"<p>Paragraph {i} of the full Ars Technica story continues with enough words to count as body copy for extraction fallback.</p>"
+            for i in range(1, 9)
+        )
+        html = f"""
+<html><body>
+<article>
+<p>Short teaser only.</p>
+{paras}
+</article>
+</body></html>
+""".encode()
+        article = extract_article(html, "https://arstechnica.com/space/2026/12/example/")
+        self.assertIn("Paragraph 8 of the full Ars Technica story", article.text)
+
+    def test_wsj_flattened_body(self) -> None:
+        payload = {
+            "props": {
+                "pageProps": {
+                    "articleData": {
+                        "headline": "Ceasefire talks continue",
+                        "authors": [{"content": {"byline": "Jane Reporter"}}],
+                        "publishedDateTimeUtc": "2026-12-11T16:00:00Z",
+                        "flattenedBody": [
+                            {"__typename": "ImageArticleBody", "altText": "Photo"},
+                            {
+                                "__typename": "ParagraphArticleBody",
+                                "content": [
+                                    {"text": "WASHINGTON—Negotiators described a longer ceasefire window."}
+                                ],
+                            },
+                            {
+                                "__typename": "ParagraphArticleBody",
+                                "content": [
+                                    {"text": "Officials said talks would resume after the holiday weekend."}
+                                ],
+                            },
+                        ],
+                    }
+                }
+            }
+        }
+        html = (
+            "<html><body><article><p>Teaser only.</p></article>"
+            f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(payload)}</script>'
+            "</body></html>"
+        ).encode()
+        article = extract_article(
+            html,
+            "https://www.wsj.com/world/example-ceasefire-article",
+        )
+        self.assertEqual(article.title, "Ceasefire talks continue")
+        self.assertEqual(article.author, "Jane Reporter")
+        self.assertIn("longer ceasefire window", article.text)
+        self.assertIn("resume after the holiday weekend", article.text)
+
+
+class TestTimesExtract(unittest.TestCase):
+    def test_unlocked_times_body_uses_article_wrapper(self) -> None:
+        html = """
+<html><body>
+<h1>Revealed, the mission to change Trump's mind on Ukraine</h1>
+<h2 class="article--title-container--standfirst">Laura Loomer met Zelensky in Kyiv.</h2>
+<div class="article-content-wrapper alignfull">
+<p>It was an image that captured the world's attention. Laura Loomer sat opposite Volodymyr Zelensky in Kyiv, Ukraine, after a year of harsh criticism.</p>
+<p>Trump seemed impressed and shared a clip of the interview with the caption very good as talks continued ahead of the Oval Office meeting.</p>
+<p>For some behind the scenes, this has been a mission long in the making: trying to convert a sceptical Trump and his supporters to the Ukrainian cause.</p>
+</div>
+</body></html>
+""".encode()
+        article = extract_article(
+            html,
+            "https://www.thetimes.com/us/american-politics/article/example/",
+        )
+        self.assertIn("Laura Loomer met Zelensky", article.text)
+        self.assertIn("captured the world's attention", article.text)
+        self.assertIn("mission long in the making", article.text)
+        self.assertGreaterEqual(article.text.count("\n\n"), 2)
+
+
+class TestPeopleMntlExtract(unittest.TestCase):
+    def test_people_structured_content_keeps_paragraphs_and_need_to_know(self) -> None:
+        raw = (FIXTURES_DIR / "people_sample.html").read_bytes()
+        article = extract_article(
+            raw,
+            "https://people.com/linda-beall-socialite-who-vanished-while-looking-for-her-cat-after-attending-charity-dinner-found-dead-12364305",
+        )
+        self.assertEqual(article.title, "Socialite Who Vanished Found Dead")
+        self.assertEqual(article.author, "Brian Brant; Kimberlee Speakman")
+        self.assertIn("NEED TO KNOW", article.text)
+        self.assertIn("• Investigators previously said no criminality was suspected", article.text)
+        self.assertIn("70-year-old Arkansas socialite", article.text)
+        self.assertIn("Neighbor Scott Brewster", article.text)
+        self.assertGreaterEqual(article.text.count("\n\n"), 4)
+        self.assertNotIn("VIPs Get More", article.text)
+        self.assertNotIn("Related Stories", article.text)
+        self.assertNotIn("free daily newsletter", article.text)
+        self.assertNotIn("author bios should not become", article.text)
+        self.assertIn("\n• ", article.text)
+        self.assertGreater(article.text.count("\n"), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

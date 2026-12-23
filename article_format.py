@@ -85,9 +85,16 @@ def deduplicate_article_text(text: str, *, title: str | None = None) -> str:
         norm_title = _normalize_compare(title)
         while paragraphs:
             first_key = _normalize_compare(paragraphs[0])
-            if first_key == norm_title or (
-                norm_title and len(norm_title) > 20 and first_key.startswith(norm_title[:40])
-            ):
+            # Only drop a leading block that is essentially the title itself.
+            # A long body paragraph that merely starts with the title (People, etc.)
+            # must be kept; otherwise the whole article can vanish.
+            titleish = first_key == norm_title or (
+                norm_title
+                and len(norm_title) > 20
+                and first_key.startswith(norm_title)
+                and len(first_key) <= len(norm_title) + 40
+            )
+            if titleish:
                 paragraphs.pop(0)
                 continue
             first_sents = _SENTENCE_SPLIT_RE.split(paragraphs[0])

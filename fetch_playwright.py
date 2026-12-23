@@ -43,6 +43,12 @@ _PAGE_READY_JS = """
   // DataDome interstitial (NYT et al.): keep waiting while captcha host is present.
   if (h.includes("captcha-delivery.com") || h.includes("geo.captcha-delivery.com")) return false;
   if (h.includes("datadome") && body.length < 2000) return false;
+  // Bloomberg / PerimeterX and AWS WAF robot interstitials.
+  if (t.includes("are you a robot") || t.includes("not a robot")) return false;
+  if (document.getElementById("px-captcha")) return false;
+  if ((h.includes("gokuprops") || h.includes("awswafcookiedomainlist")) && body.length < 2000) return false;
+  if (b.includes("verify that you're not a robot") || b.includes("verify that you are not a robot")) return false;
+  if (t.includes("verifying device") || b.includes("verifying your device") || h.includes("toadmash")) return false;
   // Bare domain titles usually mean the challenge shell, not the article.
   if ((t === "reuters.com" || t === "www.reuters.com") && body.length < 500) return false;
   if ((t === "nytimes.com" || t === "www.nytimes.com") && body.length < 2000) return false;
@@ -91,13 +97,24 @@ async def _capture_best_html(page, timeout_ms: int) -> str:
 
     deadline = time.monotonic() + max(1.0, timeout_ms / 1000.0)
     best_html = await page.content()
-    best_score = int(await page.evaluate(_ARTICLE_BODY_SCORE_JS))
+    try:
+        best_score = int(await page.evaluate(_ARTICLE_BODY_SCORE_JS))
+    except Exception:
+        best_score = 0
     stable_at_peak = 0
     min_useful = 800
 
     while time.monotonic() < deadline:
         await asyncio.sleep(0.2)
-        score = int(await page.evaluate(_ARTICLE_BODY_SCORE_JS))
+        try:
+            score = int(await page.evaluate(_ARTICLE_BODY_SCORE_JS))
+        except Exception:
+            # Soft navigations (Tampa Bay et al.) can destroy the JS context mid-poll.
+            try:
+                best_html = await page.content()
+            except Exception:
+                pass
+            continue
         if score > best_score:
             best_score = score
             best_html = await page.content()
@@ -288,7 +305,60 @@ async def _get_shared_context():
             headless=config.PLAYWRIGHT_HEADLESS,
             user_data_dir=config.PLAYWRIGHT_USER_DATA_DIR,
         )
+        await _import_desktop_chrome_cookies(_persistent_context)
         return _persistent_context
+
+
+async def _import_desktop_chrome_cookies(context) -> None:
+    """Best-effort copy of allowlisted cookies from the user's desktop Chrome."""
+    import config
+
+    if not config.PLAYWRIGHT_IMPORT_CHROME_COOKIES:
+        return
+    try:
+        from chrome_cookies import load_chrome_cookies_for_domains
+        from domains_store import load_domains
+
+        cookies = load_chrome_cookies_for_domains(load_domains(config.DOMAINS_FILE))
+        if cookies:
+            await context.add_cookies(cookies)
+    except Exception as e:
+        logger.debug("Desktop Chrome cookie import skipped: %s", e)
+
+
+async def _try_clear_robot_check(page) -> None:
+    """Press-and-hold a visible PerimeterX / robot checkbox when present."""
+    selectors = (
+        "#px-captcha",
+        "iframe[title*='Human' i]",
+        "iframe[title*='challenge' i]",
+        "#challenge-stage",
+    )
+    target = None
+    for sel in selectors:
+        loc = page.locator(sel)
+        try:
+            if await loc.count() > 0:
+                target = loc.first
+                break
+        except Exception:
+            continue
+    if target is None:
+        return
+    try:
+        box = await target.bounding_box()
+    except Exception:
+        box = None
+    if not box:
+        return
+    x = box["x"] + box["width"] / 2
+    y = box["y"] + min(box["height"] / 2, 40)
+    logger.info("Attempting press-and-hold on robot check widget")
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await asyncio.sleep(10)
+    await page.mouse.up()
+    await asyncio.sleep(2)
 
 
 async def _get_browser():
@@ -332,6 +402,7 @@ async def _get_browser():
 async def playwright_page():
     """Open a page on the shared anti-bot context; closes the page on exit."""
     context = await _get_shared_context()
+    await _import_desktop_chrome_cookies(context)
     page = await context.new_page()
     try:
         yield page
@@ -378,10 +449,24 @@ async def playwright_fetch_html(
     async with playwright_page() as page:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         poll_ms = min(timeout_ms, 90_000)
-        await page.wait_for_function(
-            _PAGE_READY_JS,
-            timeout=poll_ms,
-        )
+        try:
+            await page.wait_for_function(
+                _PAGE_READY_JS,
+                timeout=poll_ms,
+            )
+        except Exception:
+            logger.info("Browser ready-wait timed out for %s", url)
+        probe = await page.content()
+        title = await page.title()
+        if looks_like_challenge_page(probe, title):
+            await _try_clear_robot_check(page)
+            try:
+                await page.wait_for_function(
+                    _PAGE_READY_JS,
+                    timeout=min(30_000, poll_ms),
+                )
+            except Exception:
+                logger.info("Robot-check wait timed out for %s", url)
         final_url = page.url
         if not _final_url_allowed(final_url, allowed_domains, allow_http):
             raise RuntimeError("Page navigated to a host that is not on the approved list.")

@@ -85,6 +85,17 @@ class TestDeduplication(unittest.TestCase):
         body = "Headline here. More story."
         self.assertTrue(body_starts_with_title(body, title))
 
+    def test_keeps_long_paragraph_that_starts_with_title(self) -> None:
+        title = "Socialite Who Vanished While Looking for Her Cat After Attending Charity Dinner Found Dead"
+        body = (
+            title
+            + " Linda Beall vanished after searching for her missing cat on Dec. 3. "
+            "The sheriff located her body on Thursday."
+        )
+        out = deduplicate_article_text(body, title=title)
+        self.assertIn("Linda Beall vanished", out)
+        self.assertIn("sheriff located her body", out)
+
 
 class TestFormattingPrefixes(unittest.TestCase):
     def test_strip_line_prefixes(self) -> None:
